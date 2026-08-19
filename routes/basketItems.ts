@@ -34,7 +34,8 @@ export function addBasketItem () {
     }
 
     const user = security.authenticatedUsers.from(req)
-    if (user && basketIds[0] && basketIds[0] !== 'undefined' && Number(user.bid) != Number(basketIds[0])) { // eslint-disable-line eqeqeq
+    const unauthorizedBasketId = basketIds.some((basketId) => basketId && basketId !== 'undefined' && Number(user?.bid) != Number(basketId)) // eslint-disable-line eqeqeq
+    if (user && unauthorizedBasketId) {
       res.status(401).send('{\'error\' : \'Invalid BasketId\'}')
     } else {
       const basketItem = {
@@ -83,6 +84,11 @@ export function quantityCheckBeforeBasketItemUpdate () {
 }
 
 async function quantityCheck (req: Request, res: Response, next: NextFunction, id: number, quantity: number) {
+  if (!Number.isInteger(quantity) || quantity < 1) {
+    res.status(400).json({ error: res.__('Quantity must be a positive integer.') })
+    return
+  }
+
   const product = await QuantityModel.findOne({ where: { ProductId: id } })
   if (product == null) {
     throw new Error('No such product found!')

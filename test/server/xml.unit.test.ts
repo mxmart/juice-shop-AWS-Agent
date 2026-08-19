@@ -14,14 +14,15 @@ void describe('xml', () => {
     assert.match(result, /<root>hello<\/root>/)
   })
 
-  void it('should expand internal entities', async () => {
+  void it('should NOT expand internal entities (XXE protection)', async () => {
     const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE root [
   <!ENTITY hello "world">
 ]>
 <root>&hello;</root>`
     const result = await parseXmlString(xml)
-    assert.match(result, /<root>world<\/root>/)
+    // With XML_PARSE_NOENT disabled, internal entities are not substituted
+    assert.doesNotMatch(result, /<root>world<\/root>/)
   })
 
   void it('should throw error on malformed XML', async () => {
@@ -31,7 +32,7 @@ void describe('xml', () => {
     })
   })
 
-  void it('should timeout on entity expansion bomb', async () => {
+  void it('should not expand entity expansion bomb (XXE protection)', async () => {
     const xml = `<?xml version="1.0"?>
 <!DOCTYPE lolz [
  <!ENTITY lol "lol">
@@ -47,9 +48,17 @@ void describe('xml', () => {
  <!ENTITY lol9 "&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;">
 ]>
 <lolz>&lol9;</lolz>`
-    // This might trigger either the libxml2 amplification protection or the VM timeout
-    await assert.rejects(async () => {
-      await parseXmlString(xml, 100) // 100ms timeout
-    }, /(Script execution timed out|Maximum entity amplification factor exceeded)/)
+    // Without XML_PARSE_NOENT, entity references are not expanded so the bomb
+    // is inert. The parse should either succeed quickly (entities unexpanded)
+    // or fail with a parse error — but NOT timeout due to exponential expansion.
+    try {
+      const result = await parseXmlString(xml, 100)
+      // If it succeeds, the entity was not expanded (safe)
+      assert.doesNotMatch(result, /lollollol/)
+    } catch (err: unknown) {
+      // A parse error or amplification guard is also acceptable
+      const msg = err instanceof Error ? err.message : String(err)
+      assert.doesNotMatch(msg, /Script execution timed out/)
+    }
   })
 })

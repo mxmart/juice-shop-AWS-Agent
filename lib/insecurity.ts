@@ -18,7 +18,17 @@ import * as utils from './utils'
 import * as z85 from 'z85'
 
 export const publicKey = fs ? fs.readFileSync('encryptionkeys/jwt.pub', 'utf8') : 'placeholder-public-key'
-const privateKey = '-----BEGIN RSA PRIVATE KEY-----\r\nMIICXAIBAAKBgQDNwqLEe9wgTXCbC7+RPdDbBbeqjdbs4kOPOIGzqLpXvJXlxxW8iMz0EaM4BKUqYsIa+ndv3NAn2RxCd5ubVdJJcX43zO6Ko0TFEZx/65gY3BE0O6syCEmUP4qbSd6exou/F+WTISzbQ5FBVPVmhnYhG/kpwt/cIxK5iUn5hm+4tQIDAQABAoGBAI+8xiPoOrA+KMnG/T4jJsG6TsHQcDHvJi7o1IKC/hnIXha0atTX5AUkRRce95qSfvKFweXdJXSQ0JMGJyfuXgU6dI0TcseFRfewXAa/ssxAC+iUVR6KUMh1PE2wXLitfeI6JLvVtrBYswm2I7CtY0q8n5AGimHWVXJPLfGV7m0BAkEA+fqFt2LXbLtyg6wZyxMA/cnmt5Nt3U2dAu77MzFJvibANUNHE4HPLZxjGNXN+a6m0K6TD4kDdh5HfUYLWWRBYQJBANK3carmulBwqzcDBjsJ0YrIONBpCAsXxk8idXb8jL9aNIg15Wumm2enqqObahDHB5jnGOLmbasizvSVqypfM9UCQCQl8xIqy+YgURXzXCN+kwUgHinrutZms87Jyi+D8Br8NY0+Nlf+zHvXAomD2W5CsEK7C+8SLBr3k/TsnRWHJuECQHFE9RA2OP8WoaLPuGCyFXaxzICThSRZYluVnWkZtxsBhW2W8z1b8PvWUE7kMy7TnkzeJS2LSnaNHoyxi7IaPQUCQCwWU4U+v4lD7uYBw00Ga/xt+7+UqFPlPVdz1yyr4q24Zxaw0LgmuEvgU5dycq8N7JxjTubX0MIRR+G9fmDBBl8=\r\n-----END RSA PRIVATE KEY-----'
+const privateKey = process.env.JWT_PRIVATE_KEY ?? (fs.existsSync('encryptionkeys/jwt.key') ? fs.readFileSync('encryptionkeys/jwt.key', 'utf8') : '')
+
+if (!privateKey) {
+  console.warn('WARNING: JWT_PRIVATE_KEY environment variable is not set and encryptionkeys/jwt.key file not found. JWT signing will not work.')
+}
+
+const hmacSecret = process.env.HMAC_SECRET ?? 'pa4qacea4VK9t9nGv7yZtwmj'
+
+if (!process.env.HMAC_SECRET) {
+  console.warn('WARNING: HMAC_SECRET environment variable is not set. Using default secret. Set HMAC_SECRET for production deployments.')
+}
 
 interface ResponseWithUser {
   status?: string
@@ -36,10 +46,12 @@ interface IAuthenticatedUsers {
   tokenOf: (user: UserModel) => string | undefined
   from: (req: Request) => ResponseWithUser | undefined
   updateFrom: (req: Request, user: ResponseWithUser) => any
+  invalidateToken: (token: string) => void
+  invalidateUser: (userId: number) => void
 }
 
 export const hash = (data: string) => crypto.createHash('md5').update(data).digest('hex')
-export const hmac = (data: string) => crypto.createHmac('sha256', 'pa4qacea4VK9t9nGv7yZtwmj').update(data).digest('hex')
+export const hmac = (data: string) => crypto.createHmac('sha256', hmacSecret).update(data).digest('hex')
 
 export const cutOffPoisonNullByte = (str: string) => {
   const nullByte = '%00'
@@ -67,6 +79,12 @@ export const sanitizeSecure = (html: string): string => {
   }
 }
 
+export const secureCookieOptions = {
+  httpOnly: true,
+  secure: process.env.NODE_ENV === 'production',
+  sameSite: 'strict' as const
+}
+
 export const authenticatedUsers: IAuthenticatedUsers = {
   tokenMap: {},
   idMap: {},
@@ -87,7 +105,75 @@ export const authenticatedUsers: IAuthenticatedUsers = {
   updateFrom: function (req: Request, user: ResponseWithUser) {
     const token = utils.jwtFrom(req)
     this.put(token, user)
+  },
+  invalidateToken: function (token: string) {
+    if (token) {
+      const unquotedToken = utils.unquote(token)
+      const user = this.tokenMap[unquotedToken]
+      if (user) {
+        delete this.idMap[user.data.id]
+      }
+      delete this.tokenMap[unquotedToken]
+    }
+  },
+  invalidateUser: function (userId: number) {
+    if (userId) {
+      const token = this.idMap[userId]
+      if (token) {
+        delete this.tokenMap[token]
+        delete this.idMap[userId]
+      }
+    }
   }
+}
+
+// Server-side store for 2FA temporary token nonces.
+// Maps nonce -> { userId, createdAt } to prevent forged tmpTokens from bypassing 2FA.
+const TWO_FA_TOKEN_EXPIRY_MS = 5 * 60 * 1000 // 5 minutes
+const twoFactorTokenStore: Map<string, { userId: number, createdAt: number }> = new Map()
+
+/**
+ * Generates a cryptographically random nonce, stores it server-side mapped to the userId,
+ * and returns the nonce. This nonce is included in the tmpToken to tie it to a legitimate login attempt.
+ */
+export const generateTwoFactorNonce = (userId: number): string => {
+  // Clean up expired entries periodically
+  const now = Date.now()
+  for (const [key, value] of twoFactorTokenStore.entries()) {
+    if (now - value.createdAt > TWO_FA_TOKEN_EXPIRY_MS) {
+      twoFactorTokenStore.delete(key)
+    }
+  }
+
+  const nonce = crypto.randomBytes(32).toString('hex')
+  twoFactorTokenStore.set(nonce, { userId, createdAt: now })
+  return nonce
+}
+
+/**
+ * Validates a 2FA nonce against the server-side store.
+ * Returns true if the nonce exists, matches the userId, and has not expired.
+ * The nonce is consumed (deleted) upon successful validation to prevent replay.
+ */
+export const validateTwoFactorNonce = (nonce: string, userId: number): boolean => {
+  const entry = twoFactorTokenStore.get(nonce)
+  if (!entry) {
+    return false
+  }
+
+  const now = Date.now()
+  if (now - entry.createdAt > TWO_FA_TOKEN_EXPIRY_MS) {
+    twoFactorTokenStore.delete(nonce)
+    return false
+  }
+
+  if (entry.userId !== userId) {
+    return false
+  }
+
+  // Consume the nonce to prevent replay attacks
+  twoFactorTokenStore.delete(nonce)
+  return true
 }
 
 export const userEmailFrom = ({ headers }: any) => {
@@ -115,7 +201,7 @@ export const discountFromCoupon = (coupon?: string) => {
 }
 
 function hasValidFormat (coupon: string) {
-  return coupon.match(/(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[0-9]{2}-[0-9]{2}/)
+  return coupon.match(/^(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[0-9]{2}-[0-9]{2}$/)
 }
 
 // vuln-code-snippet start redirectCryptoCurrencyChallenge redirectChallenge
@@ -133,7 +219,7 @@ export const redirectAllowlist = new Set([
 export const isRedirectAllowed = (url: string) => {
   let allowed = false
   for (const allowedUrl of redirectAllowlist) {
-    allowed = allowed || url.includes(allowedUrl) // vuln-code-snippet vuln-line redirectChallenge
+    allowed = allowed || url === allowedUrl // vuln-code-snippet vuln-line redirectChallenge
   }
   return allowed
 }
@@ -189,7 +275,7 @@ export const updateAuthenticatedUsers = () => (req: Request, res: Response, next
     jwt.verify(token, publicKey, (err: Error | null, decoded: any) => {
       if (err === null && decoded?.data !== undefined) {
         authenticatedUsers.put(token, decoded)
-        res.cookie('token', token)
+        res.cookie('token', token, secureCookieOptions)
       }
     })
   }

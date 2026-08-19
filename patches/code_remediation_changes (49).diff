@@ -1,0 +1,54 @@
+diff --git a/routes/fileServer.ts b/routes/fileServer.ts
+index e48d4da..122eab9 100644
+--- a/routes/fileServer.ts
++++ b/routes/fileServer.ts
+@@ -24,7 +24,7 @@ export function servePublicFiles () {
+   }
+ 
+   function verify (file: string, res: Response, next: NextFunction) {
+-    if (file && (endsWithAllowlistedFileType(file) || (file === 'incident-support.kdbx'))) {
++    if (file && endsWithAllowlistedFileType(file)) {
+       file = security.cutOffPoisonNullByte(file)
+ 
+       challengeUtils.solveIf(challenges.directoryListingChallenge, () => { return file.toLowerCase() === 'acquisitions.md' })
+diff --git a/test/api/ftp-folder.test.ts b/test/api/ftp-folder.test.ts
+index c2c58d2..f812170 100644
+--- a/test/api/ftp-folder.test.ts
++++ b/test/api/ftp-folder.test.ts
+@@ -78,10 +78,10 @@ void describe('/ftp', () => {
+     assert.ok(res.text.includes('# Planned Acquisitions'))
+   })
+ 
+-  void it('GET the KeePass database in /ftp', async () => {
++  void it('GET the KeePass database in /ftp returns a 403 error', async () => {
+     const res = await request(app)
+       .get('/ftp/incident-support.kdbx')
+-    assert.equal(res.status, 200)
++    assert.equal(res.status, 403)
+   })
+ 
+   void it('GET the easter egg file by using Poison Null Byte attack with .pdf suffix', async () => {
+diff --git a/test/server/fileServer.unit.test.ts b/test/server/fileServer.unit.test.ts
+index 7446865..14e1f38 100644
+--- a/test/server/fileServer.unit.test.ts
++++ b/test/server/fileServer.unit.test.ts
+@@ -42,13 +42,16 @@ void describe('fileServer', () => {
+     assert.match(res.sendFile.mock.calls[0].arguments[0], /ftp[/\\]test\.md/)
+   })
+ 
+-  void it('should serve incident-support.kdbx files from folder /ftp', () => {
++  void it('should block incident-support.kdbx files from folder /ftp', () => {
+     req.params.file = 'incident-support.kdbx'
+ 
+     servePublicFiles()(req, res, next)
+ 
+-    assert.equal(res.sendFile.mock.calls.length, 1)
+-    assert.match(res.sendFile.mock.calls[0].arguments[0], /ftp[/\\]incident-support\.kdbx/)
++    assert.equal(res.sendFile.mock.calls.length, 0)
++    assert.equal(res.status.mock.calls.length, 1)
++    assert.equal(res.status.mock.calls[0].arguments[0], 403)
++    assert.equal(next.mock.calls.length, 1)
++    assert.ok(next.mock.calls[0].arguments[0] instanceof Error)
+   })
+ 
+   void it('should raise error for slashes in filename', () => {

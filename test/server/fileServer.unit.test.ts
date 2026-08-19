@@ -71,7 +71,47 @@ void describe('fileServer', () => {
     assert.ok(next.mock.calls[0].arguments[0] instanceof Error)
   })
 
-  void it('should solve "directoryListingChallenge" when requesting acquisitions.md', () => {
+  void it('should block Poison Null Byte attack to bypass file type allowlist', () => {
+    req.params.file = 'eastere.gg%00.md'
+
+    servePublicFiles()(req, res, next)
+
+    assert.equal(res.sendFile.mock.calls.length, 0)
+    assert.equal(next.mock.calls.length, 1)
+    assert.ok(next.mock.calls[0].arguments[0] instanceof Error)
+  })
+
+  void it('should block Poison Null Byte attack on package.json.bak', () => {
+    req.params.file = 'package.json.bak%00.md'
+
+    servePublicFiles()(req, res, next)
+
+    assert.equal(res.sendFile.mock.calls.length, 0)
+    assert.equal(next.mock.calls.length, 1)
+    assert.ok(next.mock.calls[0].arguments[0] instanceof Error)
+  })
+
+  void it('should block Poison Null Byte attack on coupons_2013.md.bak', () => {
+    req.params.file = 'coupons_2013.md.bak%00.md'
+
+    servePublicFiles()(req, res, next)
+
+    assert.equal(res.sendFile.mock.calls.length, 0)
+    assert.equal(next.mock.calls.length, 1)
+    assert.ok(next.mock.calls[0].arguments[0] instanceof Error)
+  })
+
+  void it('should block Poison Null Byte attack on suspicious_errors.yml', () => {
+    req.params.file = 'suspicious_errors.yml%00.md'
+
+    servePublicFiles()(req, res, next)
+
+    assert.equal(res.sendFile.mock.calls.length, 0)
+    assert.equal(next.mock.calls.length, 1)
+    assert.ok(next.mock.calls[0].arguments[0] instanceof Error)
+  })
+
+  void it('should solve \"directoryListingChallenge\" when requesting acquisitions.md', () => {
     challenges.directoryListingChallenge = { solved: false, save } as unknown as Challenge
     req.params.file = 'acquisitions.md'
 
@@ -80,49 +120,5 @@ void describe('fileServer', () => {
     assert.equal(res.sendFile.mock.calls.length, 1)
     assert.match(res.sendFile.mock.calls[0].arguments[0], /ftp[/\\]acquisitions\.md/)
     assert.equal(challenges.directoryListingChallenge.solved, true)
-  })
-
-  void it('should solve "easterEggLevelOneChallenge" when requesting eastere.gg with Poison Null Byte attack', () => {
-    challenges.easterEggLevelOneChallenge = { solved: false, save } as unknown as Challenge
-    req.params.file = 'eastere.gg%00.md'
-
-    servePublicFiles()(req, res, next)
-
-    assert.equal(res.sendFile.mock.calls.length, 1)
-    assert.match(res.sendFile.mock.calls[0].arguments[0], /ftp[/\\]eastere\.gg/)
-    assert.equal(challenges.easterEggLevelOneChallenge.solved, true)
-  })
-
-  void it('should solve "forgottenDevBackupChallenge" when requesting package.json.bak with Poison Null Byte attack', () => {
-    challenges.forgottenDevBackupChallenge = { solved: false, save } as unknown as Challenge
-    req.params.file = 'package.json.bak%00.md'
-
-    servePublicFiles()(req, res, next)
-
-    assert.equal(res.sendFile.mock.calls.length, 1)
-    assert.match(res.sendFile.mock.calls[0].arguments[0], /ftp[/\\]package\.json\.bak/)
-    assert.equal(challenges.forgottenDevBackupChallenge.solved, true)
-  })
-
-  void it('should solve "forgottenBackupChallenge" when requesting coupons_2013.md.bak with Poison Null Byte attack', () => {
-    challenges.forgottenBackupChallenge = { solved: false, save } as unknown as Challenge
-    req.params.file = 'coupons_2013.md.bak%00.md'
-
-    servePublicFiles()(req, res, next)
-
-    assert.equal(res.sendFile.mock.calls.length, 1)
-    assert.match(res.sendFile.mock.calls[0].arguments[0], /ftp[/\\]coupons_2013\.md\.bak/)
-    assert.equal(challenges.forgottenBackupChallenge.solved, true)
-  })
-
-  void it('should solve "misplacedSignatureFileChallenge" when requesting suspicious_errors.yml with Poison Null Byte attack', () => {
-    challenges.misplacedSignatureFileChallenge = { solved: false, save } as unknown as Challenge
-    req.params.file = 'suspicious_errors.yml%00.md'
-
-    servePublicFiles()(req, res, next)
-
-    assert.equal(res.sendFile.mock.calls.length, 1)
-    assert.match(res.sendFile.mock.calls[0].arguments[0], /ftp[/\\]suspicious_errors\.yml/)
-    assert.equal(challenges.misplacedSignatureFileChallenge.solved, true)
   })
 })

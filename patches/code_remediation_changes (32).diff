@@ -1,0 +1,138 @@
+diff --git a/routes/profileImageUrlUpload.ts b/routes/profileImageUrlUpload.ts
+index 5518408..5f23a27 100644
+--- a/routes/profileImageUrlUpload.ts
++++ b/routes/profileImageUrlUpload.ts
+@@ -7,12 +7,114 @@ import fs from 'node:fs'
+ import { Readable } from 'node:stream'
+ import { finished } from 'node:stream/promises'
+ import { type Request, type Response, type NextFunction } from 'express'
++import { lookup } from 'node:dns/promises'
++import { isIP } from 'node:net'
+ 
+ import * as security from '../lib/insecurity'
+ import { UserModel } from '../models/user'
+ import * as utils from '../lib/utils'
+ import logger from '../lib/logger'
+ 
++/**
++ * Checks whether an IP address belongs to a private, internal, or reserved range.
++ * Blocks RFC 1918, loopback, link-local, cloud metadata, and other non-routable addresses.
++ */
++function isPrivateOrReservedIP (ip: string): boolean {
++  const parts = ip.split('.').map(Number)
++
++  // IPv4 checks
++  if (parts.length === 4 && parts.every(p => p >= 0 && p <= 255)) {
++    // Loopback: 127.0.0.0/8
++    if (parts[0] === 127) return true
++    // Private: 10.0.0.0/8
++    if (parts[0] === 10) return true
++    // Private: 172.16.0.0/12
++    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true
++    // Private: 192.168.0.0/16
++    if (parts[0] === 192 && parts[1] === 168) return true
++    // Link-local: 169.254.0.0/16 (includes cloud metadata 169.254.169.254)
++    if (parts[0] === 169 && parts[1] === 254) return true
++    // Current network: 0.0.0.0/8
++    if (parts[0] === 0) return true
++    // Shared address space: 100.64.0.0/10
++    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true
++    // IETF protocol assignments: 192.0.0.0/24
++    if (parts[0] === 192 && parts[1] === 0 && parts[2] === 0) return true
++    // Multicast: 224.0.0.0/4
++    if (parts[0] >= 224 && parts[0] <= 239) return true
++    // Reserved: 240.0.0.0/4
++    if (parts[0] >= 240) return true
++  }
++
++  // IPv6 checks
++  if (ip.includes(':')) {
++    const normalized = ip.toLowerCase()
++    // Loopback ::1
++    if (normalized === '::1' || normalized === '0000:0000:0000:0000:0000:0000:0000:0001') return true
++    // Unspecified ::
++    if (normalized === '::' || normalized === '0000:0000:0000:0000:0000:0000:0000:0000') return true
++    // Link-local fe80::/10
++    if (normalized.startsWith('fe80')) return true
++    // Unique local fc00::/7
++    if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true
++    // IPv4-mapped ::ffff:x.x.x.x
++    if (normalized.startsWith('::ffff:')) {
++      const ipv4Part = normalized.slice(7)
++      if (isIP(ipv4Part) === 4) return isPrivateOrReservedIP(ipv4Part)
++    }
++  }
++
++  return false
++}
++
++/**
++ * Validates that a URL is safe to fetch (not targeting internal/private resources).
++ * Returns the validated URL object or throws an error.
++ */
++async function validateUrlForSSRF (urlString: string): Promise<URL> {
++  let parsedUrl: URL
++  try {
++    parsedUrl = new URL(urlString)
++  } catch {
++    throw new Error('Invalid URL format')
++  }
++
++  // Only allow http and https schemes
++  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
++    throw new Error('Only http and https URLs are allowed')
++  }
++
++  // Block URLs with credentials
++  if (parsedUrl.username || parsedUrl.password) {
++    throw new Error('URLs with credentials are not allowed')
++  }
++
++  const hostname = parsedUrl.hostname
++
++  // If hostname is already an IP, validate it directly
++  if (isIP(hostname)) {
++    if (isPrivateOrReservedIP(hostname)) {
++      throw new Error('URLs pointing to internal or reserved IP addresses are not allowed')
++    }
++    return parsedUrl
++  }
++
++  // Resolve the hostname to check the resulting IP
++  try {
++    const { address } = await lookup(hostname)
++    if (isPrivateOrReservedIP(address)) {
++      throw new Error('URLs resolving to internal or reserved IP addresses are not allowed')
++    }
++  } catch (error: any) {
++    if (error.message?.includes('not allowed')) {
++      throw error
++    }
++    throw new Error(`Unable to resolve hostname: ${hostname}`)
++  }
++
++  return parsedUrl
++}
++
+ export function profileImageUrlUpload () {
+   return async (req: Request, res: Response, next: NextFunction) => {
+     if (req.body.imageUrl !== undefined) {
+@@ -21,6 +123,9 @@ export function profileImageUrlUpload () {
+       const loggedInUser = security.authenticatedUsers.get(req.cookies.token)
+       if (loggedInUser) {
+         try {
++          // Validate URL before fetching to prevent SSRF
++          await validateUrlForSSRF(url)
++
+           const response = await fetch(url)
+           if (!response.ok || !response.body) {
+             throw new Error('url returned a non-OK status code or an empty body')
+@@ -33,6 +138,8 @@ export function profileImageUrlUpload () {
+         } catch (error) {
+           try {
+             const user = await UserModel.findByPk(loggedInUser.data.id)
++            // Only store the URL as profile image if it passes validation
++            await validateUrlForSSRF(url)
+             await user?.update({ profileImage: url })
+             logger.warn(`Error retrieving user profile image: ${utils.getErrorMessage(error)}; using image link directly`)
+           } catch (error) {

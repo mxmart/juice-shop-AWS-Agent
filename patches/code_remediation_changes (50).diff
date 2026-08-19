@@ -1,0 +1,26 @@
+diff --git a/routes/memory.ts b/routes/memory.ts
+index 25323fc..1b68fdd 100644
+--- a/routes/memory.ts
++++ b/routes/memory.ts
+@@ -21,7 +21,7 @@ export function addMemory () {
+ 
+ export function getMemories () {
+   return async (req: Request, res: Response, next: NextFunction) => {
+-    const memories = await MemoryModel.findAll({ include: [UserModel] })
++    const memories = await MemoryModel.findAll({ include: [{ model: UserModel, attributes: ['id', 'username', 'profileImage'] }] })
+     res.status(200).json({ status: 'success', data: memories })
+   }
+ }
+diff --git a/server.ts b/server.ts
+index 62e21d1..bf1cfca 100644
+--- a/server.ts
++++ b/server.ts
+@@ -627,7 +627,7 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
+   app.put('/rest/wallet/balance', security.appendUserId(), utils.asyncHandler(addWalletBalance()))
+   app.get('/rest/deluxe-membership', deluxeMembershipStatus())
+   app.post('/rest/deluxe-membership', security.appendUserId(), utils.asyncHandler(upgradeToDeluxe()))
+-  app.get('/rest/memories', utils.asyncHandler(getMemories()))
++  app.get('/rest/memories', security.isAuthorized(), utils.asyncHandler(getMemories()))
+   /* NoSQL API endpoints */
+   app.get('/rest/products/:id/reviews', showProductReviews())
+   app.put('/rest/products/:id/reviews', utils.asyncHandler(createProductReviews()))

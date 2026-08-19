@@ -32,7 +32,15 @@ interface Product {
 export function placeOrder () {
   return (req: Request, res: Response, next: NextFunction) => {
     const id = req.params.id
-    BasketModel.findOne({ where: { id }, include: [{ model: ProductModel, paranoid: false, as: 'Products' }] })
+    const user = security.authenticatedUsers.from(req)
+    const userId = user?.data?.id
+
+    if (!userId) {
+      res.status(401).json({ error: 'Unauthenticated user.' })
+      return
+    }
+
+    BasketModel.findOne({ where: { id, UserId: userId }, include: [{ model: ProductModel, paranoid: false, as: 'Products' }] })
       .then(async (basket: BasketModel | null) => {
         if (basket != null) {
           const customer = security.authenticatedUsers.from(req)
@@ -89,6 +97,9 @@ export function placeOrder () {
                 itemPrice = deluxePrice
               } else {
                 itemPrice = price
+              }
+              if (itemPrice < 0) {
+                itemPrice = 0
               }
               const itemTotal = itemPrice * BasketItem.quantity
               const itemBonus = Math.round(itemPrice / 10) * BasketItem.quantity
@@ -179,12 +190,21 @@ export function placeOrder () {
             next(error)
           })
         } else {
-          next(new Error(`Basket with id=${id} does not exist.`))
+          res.status(403).json({ error: 'Unauthorized basket access.' })
         }
       }).catch((error: unknown) => {
         next(error)
       })
   }
+}
+
+function isSameDay (timestampMs: number, referenceDate: Date): boolean {
+  const campaignDate = new Date(timestampMs)
+  return (
+    campaignDate.getUTCFullYear() === referenceDate.getUTCFullYear() &&
+    campaignDate.getUTCMonth() === referenceDate.getUTCMonth() &&
+    campaignDate.getUTCDate() === referenceDate.getUTCDate()
+  )
 }
 
 function calculateApplicableDiscount (basket: BasketModel, req: Request) {
@@ -200,6 +220,10 @@ function calculateApplicableDiscount (basket: BasketModel, req: Request) {
 
     if (campaign && couponDate == campaign.validOn) { // eslint-disable-line eqeqeq
       challengeUtils.solveIf(challenges.manipulateClockChallenge, () => { return campaign.validOn < new Date().getTime() })
+      const now = new Date()
+      if (!isSameDay(campaign.validOn, now)) {
+        return 0
+      }
       return campaign.discount
     }
   }

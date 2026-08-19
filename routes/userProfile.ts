@@ -21,6 +21,34 @@ function favicon () {
   return utils.extractFilename(config.get('application.favicon'))
 }
 
+function sanitizeImageUrlForCSP (imageUrl: string | undefined): string {
+  if (!imageUrl) {
+    return ''
+  }
+  // Only allow URLs that are safe for CSP directives:
+  // - Must be a valid URL with http/https protocol or a relative path
+  // - Must not contain semicolons (CSP directive separator)
+  // - Must not contain single quotes (used for CSP keywords)
+  // - Must not contain newlines (header injection)
+  if (imageUrl.includes(';') || imageUrl.includes("'") || imageUrl.includes('\n') || imageUrl.includes('\r')) {
+    return ''
+  }
+  // Allow relative paths starting with /
+  if (imageUrl.startsWith('/')) {
+    return imageUrl
+  }
+  // For absolute URLs, validate protocol
+  try {
+    const parsed = new URL(imageUrl)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return imageUrl
+    }
+  } catch {
+    // Not a valid URL
+  }
+  return ''
+}
+
 export function getUserProfile () {
   return async (req: Request, res: Response, next: NextFunction) => {
     let template: string
@@ -85,7 +113,10 @@ export function getUserProfile () {
     try {
       const pug = (await import('pug')).default
       const fn = pug.compile(template)
-      const CSP = `img-src 'self' ${user?.profileImage}; script-src 'self' 'unsafe-eval'`
+
+      const sanitizedProfileImage = sanitizeImageUrlForCSP(user?.profileImage)
+      const imgSrcDirective = sanitizedProfileImage ? `img-src 'self' ${sanitizedProfileImage}` : "img-src 'self'"
+      const CSP = `${imgSrcDirective}; script-src 'self' 'unsafe-eval'`
 
       challengeUtils.solveIf(challenges.usernameXssChallenge, () => {
         return username && user?.profileImage.match(/;[ ]*script-src(.)*'unsafe-inline'/g) !== null && utils.contains(username, '<script>alert(`xss`)</script>')

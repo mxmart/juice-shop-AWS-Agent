@@ -1,0 +1,85 @@
+diff --git a/routes/createProductReviews.ts b/routes/createProductReviews.ts
+index b564144..c052ed8 100644
+--- a/routes/createProductReviews.ts
++++ b/routes/createProductReviews.ts
+@@ -14,16 +14,21 @@ import * as utils from '../lib/utils'
+ export function createProductReviews () {
+   return async (req: Request, res: Response) => {
+     const user = security.authenticatedUsers.from(req)
++    if (!user?.data?.email) {
++      return res.status(401).json({ error: 'Unauthenticated user' })
++    }
++
++    const authenticatedEmail = user.data.email
+     challengeUtils.solveIf(
+       challenges.forgedReviewChallenge,
+-      () => user?.data?.email !== req.body.author
++      () => authenticatedEmail !== req.body.author
+     )
+ 
+     try {
+       await reviewsCollection.insert({
+         product: req.params.id,
+         message: req.body.message,
+-        author: req.body.author,
++        author: authenticatedEmail,
+         likesCount: 0,
+         likedBy: []
+       })
+diff --git a/server.ts b/server.ts
+index 62e21d1..8827a9c 100644
+--- a/server.ts
++++ b/server.ts
+@@ -630,7 +630,7 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
+   app.get('/rest/memories', utils.asyncHandler(getMemories()))
+   /* NoSQL API endpoints */
+   app.get('/rest/products/:id/reviews', showProductReviews())
+-  app.put('/rest/products/:id/reviews', utils.asyncHandler(createProductReviews()))
++  app.put('/rest/products/:id/reviews', security.isAuthorized(), utils.asyncHandler(createProductReviews()))
+   app.patch('/rest/products/reviews', security.isAuthorized(), updateProductReviews())
+   app.post('/rest/products/reviews', security.isAuthorized(), utils.asyncHandler(likeProductReviews()))
+ 
+diff --git a/test/api/product-review.test.ts b/test/api/product-review.test.ts
+index 366a955..ca05010 100644
+--- a/test/api/product-review.test.ts
++++ b/test/api/product-review.test.ts
+@@ -15,7 +15,7 @@ import * as security from '../../lib/insecurity'
+ 
+ let app: Express
+ 
+-const authHeader = { Authorization: `Bearer ${security.authorize()}`, 'content-type': 'application/json' }
++const authHeader = { Authorization: `Bearer ${security.authorize({ data: { email: 'admin@juice-sh.op' } })}`, 'content-type': 'application/json' }
+ 
+ before(async () => {
+   const result = await createTestApp()
+@@ -48,16 +48,28 @@ void describe('/rest/products/:id/reviews', () => {
+     assert.equal(res.status, 400)
+   })
+ 
+-  void it('PUT single product review can be created', async () => {
++  void it('PUT single product review can be created by authenticated user', async () => {
+     const res = await request(app)
+       .put('/rest/products/1/reviews')
++      .set(authHeader)
+       .send({
+         message: 'Lorem Ipsum',
+-        author: 'Anonymous'
++        author: 'admin@juice-sh.op'
+       })
+     assert.equal(res.status, 201)
+     assert.ok(res.headers['content-type']?.includes('application/json'))
+   })
++
++  void it('PUT single product review cannot be created without authentication', async () => {
++    const res = await request(app)
++      .put('/rest/products/1/reviews')
++      .set({ 'content-type': 'application/json' })
++      .send({
++        message: 'Lorem Ipsum',
++        author: 'Anonymous'
++      })
++    assert.equal(res.status, 401)
++  })
+ })
+ 
+ void describe('/rest/products/reviews', () => {

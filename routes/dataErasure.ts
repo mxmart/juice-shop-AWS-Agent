@@ -85,6 +85,8 @@ router.post('/', (req: Request<Record<string, unknown>, Record<string, unknown>,
         deletionRequested: true
       })
 
+      // Invalidate the user's session token before clearing the cookie
+      security.authenticatedUsers.invalidateToken(req.cookies.token)
       res.clearCookie('token')
 
       const themeKey = config.get<string>('application.theme') as keyof typeof themes
@@ -101,8 +103,17 @@ router.post('/', (req: Request<Record<string, unknown>, Record<string, unknown>,
       }
 
       if (req.body.layout) {
-        const filePath: string = path.resolve(req.body.layout).toLowerCase()
-        const isForbiddenFile: boolean = (filePath.includes('ftp') || filePath.includes('ctf.key') || filePath.includes('encryptionkeys'))
+        const viewsDir: string = path.resolve('views')
+        const filePath: string = path.resolve(req.body.layout)
+        const normalizedFilePath: string = path.normalize(filePath)
+
+        if (!normalizedFilePath.startsWith(viewsDir + path.sep) && normalizedFilePath !== viewsDir) {
+          next(new Error('File access not allowed'))
+          return
+        }
+
+        const lowerFilePath: string = normalizedFilePath.toLowerCase()
+        const isForbiddenFile: boolean = (lowerFilePath.includes('ftp') || lowerFilePath.includes('ctf.key') || lowerFilePath.includes('encryptionkeys'))
         if (!isForbiddenFile) {
           res.render('dataErasureResult', {
             ...req.body,

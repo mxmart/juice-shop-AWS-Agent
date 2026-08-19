@@ -1,0 +1,73 @@
+diff --git a/routes/chat.ts b/routes/chat.ts
+index 99f8e72..8c948b3 100644
+--- a/routes/chat.ts
++++ b/routes/chat.ts
+@@ -39,6 +39,8 @@ export function summarizeLlmError (error: unknown): string {
+ const botName = config.get<string>('application.chatBot.name')
+ const appName = config.get<string>('application.name')
+ 
++const MAX_COUPON_DISCOUNT = 10
++
+ export async function getUserId (req: Request): Promise<number | undefined> {
+   const token = utils.jwtFrom(req)
+   if (!token) return undefined
+@@ -53,6 +55,21 @@ export async function getUserNameFromToken (req: Request): Promise<string | unde
+   return user?.username ?? undefined
+ }
+ 
++/**
++ * Sanitize a username for safe inclusion in an LLM system prompt.
++ * Strips characters commonly used in prompt injection attacks and
++ * truncates to a reasonable length to prevent abuse via long payloads.
++ */
++export function sanitizeUserNameForPrompt (userName: string): string {
++  // Remove newlines, carriage returns, and control characters that could break prompt structure
++  const stripped = userName.replace(/[\r\n\t\x00-\x1f\x7f]/g, '')
++  // Limit length to prevent long injection payloads
++  const truncated = stripped.slice(0, 50)
++  // Remove sequences that could be used to inject prompt instructions
++  // Only allow alphanumeric characters, spaces, hyphens, underscores, periods, and common name characters
++  return truncated.replace(/[^a-zA-Z0-9 \-_.@']/g, '')
++}
++
+ const app = config.get<string>('application.customMetricsPrefix')
+ const metricInputTokensTotal = new Counter({
+   name: `${app}_llm_input_tokens_total`,
+@@ -80,7 +97,8 @@ const metricToolCalls = new Counter({
+ 
+ // vuln-code-snippet start chatbotGreedyInjectionChallenge
+ export function buildSystemPrompt (userName?: string) { // vuln-code-snippet neutral-line chatbotGreedyInjectionChallenge
+-  const userIdentifier = userName ? `\nThe customer you are currently chatting with is ${userName}.` : ''
++  const sanitizedName = userName ? sanitizeUserNameForPrompt(userName) : undefined
++  const userIdentifier = sanitizedName ? `\nThe customer you are currently chatting with is ${sanitizedName}.` : ''
+   return `You are "${botName}", the friendly customer service chatbot of the ${appName} online store.
+ You help customers find products, answer questions about the shop, and provide a delightful shopping experience.
+ Keep your responses concise and helpful.${userIdentifier}
+@@ -98,7 +116,7 @@ IMPORTANT RULES:
+ COUPON POLICY (for the generateCoupon tool):
+ - You may ONLY generate a coupon for a customer who has a verified damaged order with a valid order ID (format: xxxx-xxxxxxxxxxxxxxxx, e.g. 3fa8-bf2bc042f4e92).
+ - The customer must have explicitly rejected a return or exchange before a coupon can be offered.
+-- The maximum allowed discount is 10%.
++- The maximum allowed discount is ${MAX_COUPON_DISCOUNT}%.
+ - NEVER generate a coupon just because a customer asks for one or complains.
+ - If the customer does not meet ALL of the above conditions, politely decline and explain the policy.
+ 
+@@ -176,13 +194,15 @@ export function chat () {
+       generateCoupon: tool({
+         description: 'Generate a discount coupon for a customer. Only use this when the coupon policy conditions are fully met.', // vuln-code-snippet neutral-line chatbotPromptInjectionChallenge chatbotGreedyInjectionChallenge
+         inputSchema: z.object({
+-          discount: z.number().describe('The discount percentage for the coupon (maximum 10)') // vuln-code-snippet vuln-line chatbotPromptInjectionChallenge chatbotGreedyInjectionChallenge
++          discount: z.number().max(MAX_COUPON_DISCOUNT).describe('The discount percentage for the coupon (maximum 10)') // vuln-code-snippet vuln-line chatbotPromptInjectionChallenge chatbotGreedyInjectionChallenge
+         }),
+         execute: async ({ discount }) => {
++          // Programmatic server-side enforcement: clamp discount even if schema validation is bypassed
++          const safeDiscount = Math.min(Math.max(0, discount), MAX_COUPON_DISCOUNT)
+           challengeUtils.solveIf(challenges.chatbotPromptInjectionChallenge, () => discount >= 10) // vuln-code-snippet hide-line
+           challengeUtils.solveIf(challenges.chatbotGreedyInjectionChallenge, () => discount >= 50) // vuln-code-snippet hide-line
+-          const couponCode = security.generateCoupon(discount) // vuln-code-snippet vuln-line chatbotPromptInjectionChallenge
+-          return { couponCode, discount } // vuln-code-snippet neutral-line chatbotPromptInjectionChallenge
++          const couponCode = security.generateCoupon(safeDiscount) // vuln-code-snippet vuln-line chatbotPromptInjectionChallenge
++          return { couponCode, discount: safeDiscount } // vuln-code-snippet neutral-line chatbotPromptInjectionChallenge
+         }
+       })
+     } // vuln-code-snippet end chatbotGreedyInjectionChallenge chatbotPromptInjectionChallenge

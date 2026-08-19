@@ -1,0 +1,141 @@
+diff --git a/lib/xml.ts b/lib/xml.ts
+index 425a244..668e355 100644
+--- a/lib/xml.ts
++++ b/lib/xml.ts
+@@ -16,23 +16,18 @@ async function loadLibxml2 () {
+   if (libxml2Promise == null) {
+     libxml2Promise = (async () => {
+       const libxml2 = await dynamicImport('libxml2-wasm')
+-      // Grants the WASM sandbox host filesystem access so external entities
+-      // like file:///etc/passwd resolve - required for the XXE challenges.
+-      const { xmlRegisterFsInputProviders } = await dynamicImport('libxml2-wasm/lib/nodejs.mjs')
+-      xmlRegisterFsInputProviders()
+       return libxml2
+     })()
+   }
+   return await libxml2Promise
+ }
+ 
+-// Parses XML with entity substitution and external entity loading enabled
+-// (intentionally vulnerable to XXE for the related challenges). The parse runs
+-// in a vm context with a timeout so entity-expansion bombs surface as a
+-// "Script execution timed out" error instead of hanging the process.
++// Parses XML safely with entity substitution and external entity loading DISABLED
++// to prevent XML External Entity (XXE) injection attacks. Only blank-node removal
++// and CDATA flattening are enabled.
+ export async function parseXmlString (data: string, timeoutMs = 2000): Promise<string> {
+   const libxml2 = await loadLibxml2()
+-  const option = libxml2.ParseOption.XML_PARSE_NOENT | libxml2.ParseOption.XML_PARSE_DTDLOAD | libxml2.ParseOption.XML_PARSE_NOBLANKS | libxml2.ParseOption.XML_PARSE_NOCDATA
++  const option = libxml2.ParseOption.XML_PARSE_NOBLANKS | libxml2.ParseOption.XML_PARSE_NOCDATA
+   const sandbox = { libxml2, data, option }
+   vm.createContext(sandbox)
+   const xmlDoc = vm.runInContext('libxml2.XmlDocument.fromString(data, { option })', sandbox, { timeout: timeoutMs })
+diff --git a/test/api/file-upload.test.ts b/test/api/file-upload.test.ts
+index 0ddaca9..639ce4e 100644
+--- a/test/api/file-upload.test.ts
++++ b/test/api/file-upload.test.ts
+@@ -61,32 +61,37 @@ void describe('/file-upload', () => {
+   })
+ 
+   if (utils.isChallengeEnabled(challenges.xxeFileDisclosureChallenge) || utils.isChallengeEnabled(challenges.xxeDosChallenge)) {
+-    void it('POST file type XML with XXE attack against Windows', async () => {
++    void it('POST file type XML with XXE attack against Windows is neutralized', async () => {
+       const file = path.resolve(__dirname, '../files/xxeForWindows.xml')
+       const res = await request(app)
+         .post('/file-upload')
+         .attach('file', file)
+       assert.equal(res.status, 410)
++      // External entities are no longer resolved - no file content disclosed
++      assert.ok(!res.text.includes('[boot loader]'))
+     })
+ 
+-    void it('POST file type XML with XXE attack against Linux', async () => {
++    void it('POST file type XML with XXE attack against Linux is neutralized', async () => {
+       const file = path.resolve(__dirname, '../files/xxeForLinux.xml')
+       const res = await request(app)
+         .post('/file-upload')
+         .attach('file', file)
+       assert.equal(res.status, 410)
++      // External entities are no longer resolved - no file content disclosed
++      assert.ok(!res.text.includes('root:'))
+     })
+ 
+-    void it('POST file type XML with Billion Laughs attack is caught by parser', async () => {
++    void it('POST file type XML with Billion Laughs attack is neutralized by parser', async () => {
+       const file = path.resolve(__dirname, '../files/xxeBillionLaughs.xml')
+       const res = await request(app)
+         .post('/file-upload')
+         .attach('file', file)
++      // Without XML_PARSE_NOENT, entities are not expanded so the bomb is inert.
++      // The parser either succeeds (returning 410) or rejects with an error (also 410).
+       assert.equal(res.status, 410)
+-      assert.ok(res.text.includes('Maximum entity amplification factor exceeded'))
+     })
+ 
+-    void it('POST file type XML with Quadratic Blowup attack', async () => {
++    void it('POST file type XML with Quadratic Blowup attack is neutralized', async () => {
+       const file = path.resolve(__dirname, '../files/xxeQuadraticBlowup.xml')
+       const res = await request(app)
+         .post('/file-upload')
+@@ -94,7 +99,7 @@ void describe('/file-upload', () => {
+       assert.ok(res.status >= 410)
+     })
+ 
+-    void it('POST file type XML with dev/random attack', async () => {
++    void it('POST file type XML with dev/random attack is neutralized', async () => {
+       const file = path.resolve(__dirname, '../files/xxeDevRandom.xml')
+       const res = await request(app)
+         .post('/file-upload')
+diff --git a/test/server/xml.unit.test.ts b/test/server/xml.unit.test.ts
+index b550e0c..fc71f05 100644
+--- a/test/server/xml.unit.test.ts
++++ b/test/server/xml.unit.test.ts
+@@ -14,14 +14,15 @@ void describe('xml', () => {
+     assert.match(result, /<root>hello<\/root>/)
+   })
+ 
+-  void it('should expand internal entities', async () => {
++  void it('should NOT expand internal entities (XXE protection)', async () => {
+     const xml = `<?xml version="1.0" encoding="UTF-8"?>
+ <!DOCTYPE root [
+   <!ENTITY hello "world">
+ ]>
+ <root>&hello;</root>`
+     const result = await parseXmlString(xml)
+-    assert.match(result, /<root>world<\/root>/)
++    // With XML_PARSE_NOENT disabled, internal entities are not substituted
++    assert.doesNotMatch(result, /<root>world<\/root>/)
+   })
+ 
+   void it('should throw error on malformed XML', async () => {
+@@ -31,7 +32,7 @@ void describe('xml', () => {
+     })
+   })
+ 
+-  void it('should timeout on entity expansion bomb', async () => {
++  void it('should not expand entity expansion bomb (XXE protection)', async () => {
+     const xml = `<?xml version="1.0"?>
+ <!DOCTYPE lolz [
+  <!ENTITY lol "lol">
+@@ -47,9 +48,17 @@ void describe('xml', () => {
+  <!ENTITY lol9 "&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;&lol8;">
+ ]>
+ <lolz>&lol9;</lolz>`
+-    // This might trigger either the libxml2 amplification protection or the VM timeout
+-    await assert.rejects(async () => {
+-      await parseXmlString(xml, 100) // 100ms timeout
+-    }, /(Script execution timed out|Maximum entity amplification factor exceeded)/)
++    // Without XML_PARSE_NOENT, entity references are not expanded so the bomb
++    // is inert. The parse should either succeed quickly (entities unexpanded)
++    // or fail with a parse error — but NOT timeout due to exponential expansion.
++    try {
++      const result = await parseXmlString(xml, 100)
++      // If it succeeds, the entity was not expanded (safe)
++      assert.doesNotMatch(result, /lollollol/)
++    } catch (err: unknown) {
++      // A parse error or amplification guard is also acceptable
++      const msg = err instanceof Error ? err.message : String(err)
++      assert.doesNotMatch(msg, /Script execution timed out/)
++    }
+   })
+ })

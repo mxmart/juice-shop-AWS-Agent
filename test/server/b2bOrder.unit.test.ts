@@ -25,20 +25,23 @@ void describe('b2bOrder', () => {
     challenges.rceChallenge = { solved: false, save } as unknown as Challenge
   })
 
-  void it('infinite loop payload does not succeed but solves "rceChallenge"', { skip: true }, () => {
+  void it('infinite loop payload is rejected as invalid JSON and solves "rceChallenge"', () => {
     req.body.orderLinesData = '(function dos() { while(true); })()'
 
     b2bOrder()(req, res, next)
 
     assert.equal(challenges.rceChallenge.solved, true)
+    assert.equal(next.mock.calls.length, 1)
   })
 
-  void it('timeout after 2 seconds solves "rceOccupyChallenge"', { skip: true }, () => {
+  void it('regex DoS payload is rejected as invalid JSON and solves "rceOccupyChallenge"', () => {
+    challenges.rceOccupyChallenge = { solved: false, save } as unknown as Challenge
     req.body.orderLinesData = '/((a+)+)b/.test("aaaaaaaaaaaaaaaaaaaaaaaaaaaaa")'
 
     b2bOrder()(req, res, next)
 
     assert.equal(challenges.rceOccupyChallenge.solved, true)
+    assert.equal(next.mock.calls.length, 1)
   })
 
   void it('deserializing JSON as documented in Swagger should not solve "rceChallenge"', () => {

@@ -1,0 +1,69 @@
+diff --git a/lib/insecurity.ts b/lib/insecurity.ts
+index 4a60a90..a605c16 100644
+--- a/lib/insecurity.ts
++++ b/lib/insecurity.ts
+@@ -189,7 +189,7 @@ export const updateAuthenticatedUsers = () => (req: Request, res: Response, next
+     jwt.verify(token, publicKey, (err: Error | null, decoded: any) => {
+       if (err === null && decoded?.data !== undefined) {
+         authenticatedUsers.put(token, decoded)
+-        res.cookie('token', token)
++        res.cookie('token', token, { httpOnly: true, secure: true, sameSite: 'strict' })
+       }
+     })
+   }
+diff --git a/server.ts b/server.ts
+index 62e21d1..47e3a9c 100644
+--- a/server.ts
++++ b/server.ts
+@@ -3,6 +3,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ import i18n from 'i18n'
++import crypto from 'node:crypto'
+ import cors from 'cors'
+ import fs from 'node:fs'
+ import yaml from 'js-yaml'
+@@ -178,9 +179,15 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
+   /* Compression for all requests */
+   app.use(compression())
+ 
+-  /* Bludgeon solution for possible CORS problems: Allow everything! */
+-  app.options('*', cors())
+-  app.use(cors())
++  /* CORS: Restrict to same origin */
++  const corsOptions = {
++    origin: config.get<string>('server.baseUrl'),
++    credentials: true,
++    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
++    allowedHeaders: ['Origin', 'X-Requested-With', 'Content-Type', 'Accept', 'Authorization', 'Cookie']
++  }
++  app.options('*', cors(corsOptions))
++  app.use(cors(corsOptions))
+ 
+   /* Security middleware */
+   app.use(helmet.noSniff())
+@@ -274,19 +281,19 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
+   app.use('/.well-known', express.static('.well-known'))
+ 
+   /* /encryptionkeys directory browsing */
+-  app.use('/encryptionkeys', serveIndexMiddleware, serveIndex('encryptionkeys', { icons: true, view: 'details' }))
+-  app.use('/encryptionkeys/:file', serveKeyFiles())
++  app.use('/encryptionkeys', security.isAuthorized(), serveIndexMiddleware, serveIndex('encryptionkeys', { icons: true, view: 'details' }))
++  app.use('/encryptionkeys/:file', security.isAuthorized(), serveKeyFiles())
+ 
+   /* /logs directory browsing */ // vuln-code-snippet neutral-line accessLogDisclosureChallenge
+-  app.use('/support/logs', serveIndexMiddleware, serveIndex('logs', { icons: true, view: 'details' })) // vuln-code-snippet vuln-line accessLogDisclosureChallenge
++  app.use('/support/logs', security.isAuthorized(), serveIndexMiddleware, serveIndex('logs', { icons: true, view: 'details' })) // vuln-code-snippet vuln-line accessLogDisclosureChallenge
+   app.use('/support/logs', verify.accessControlChallenges()) // vuln-code-snippet hide-line
+-  app.use('/support/logs/:file', serveLogFiles()) // vuln-code-snippet vuln-line accessLogDisclosureChallenge
++  app.use('/support/logs/:file', security.isAuthorized(), serveLogFiles()) // vuln-code-snippet vuln-line accessLogDisclosureChallenge
+ 
+   /* Swagger documentation for B2B v2 endpoints */
+   app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerDocument))
+ 
+   app.use(express.static(path.resolve('frontend/dist/frontend')))
+-  app.use(cookieParser('kekse'))
++  app.use(cookieParser(process.env.COOKIE_SECRET || crypto.randomBytes(32).toString('hex')))
+   // vuln-code-snippet end directoryListingChallenge accessLogDisclosureChallenge
+ 
+   /* Serve vendor dependencies locally instead of from CDN */

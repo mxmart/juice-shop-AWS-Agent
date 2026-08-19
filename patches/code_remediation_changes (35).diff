@@ -1,0 +1,138 @@
+diff --git a/lib/insecurity.ts b/lib/insecurity.ts
+index 4a60a90..d19e016 100644
+--- a/lib/insecurity.ts
++++ b/lib/insecurity.ts
+@@ -39,7 +39,9 @@ interface IAuthenticatedUsers {
+ }
+ 
+ export const hash = (data: string) => crypto.createHash('md5').update(data).digest('hex')
+-export const hmac = (data: string) => crypto.createHmac('sha256', 'pa4qacea4VK9t9nGv7yZtwmj').update(data).digest('hex')
++
++const hmacKey = process.env.HMAC_SECRET || crypto.randomBytes(32).toString('hex')
++export const hmac = (data: string) => crypto.createHmac('sha256', hmacKey).update(data).digest('hex')
+ 
+ export const cutOffPoisonNullByte = (str: string) => {
+   const nullByte = '%00'
+diff --git a/routes/appConfiguration.ts b/routes/appConfiguration.ts
+index 09c327b..a7d48d1 100644
+--- a/routes/appConfiguration.ts
++++ b/routes/appConfiguration.ts
+@@ -12,6 +12,7 @@ export function retrieveAppConfiguration () {
+     if (safeConfig.application?.chatBot) {
+       delete safeConfig.application.chatBot.llmApiUrl
+     }
++    delete safeConfig.memories
+     res.json({ config: safeConfig })
+   }
+ }
+diff --git a/routes/resetPassword.ts b/routes/resetPassword.ts
+index b5601da..175912c 100644
+--- a/routes/resetPassword.ts
++++ b/routes/resetPassword.ts
+@@ -12,6 +12,11 @@ import * as challengeUtils from '../lib/challengeUtils'
+ import { challenges, users } from '../data/datacache'
+ import * as security from '../lib/insecurity'
+ import { UserModel } from '../models/user'
++import crypto from 'node:crypto'
++
++const failedAttempts: Map<string, { count: number, lastAttempt: number }> = new Map()
++const MAX_FAILED_ATTEMPTS = 5
++const LOCKOUT_DURATION_MS = 15 * 60 * 1000 // 15 minutes
+ 
+ export function resetPassword () {
+   return async ({ body, connection }: Request, res: Response, next: NextFunction) => {
+@@ -31,6 +36,20 @@ export function resetPassword () {
+       res.status(401).send(res.__('New and repeated password do not match.'))
+       return
+     }
++
++    // Account lockout check
++    const lockoutKey = email.toLowerCase()
++    const attempts = failedAttempts.get(lockoutKey)
++    if (attempts && attempts.count >= MAX_FAILED_ATTEMPTS) {
++      const elapsed = Date.now() - attempts.lastAttempt
++      if (elapsed < LOCKOUT_DURATION_MS) {
++        res.status(429).send(res.__('Too many failed attempts. Please try again later.'))
++        return
++      } else {
++        failedAttempts.delete(lockoutKey)
++      }
++    }
++
+     try {
+       const data = await SecurityAnswerModel.findOne({
+         include: [{
+@@ -38,7 +57,8 @@ export function resetPassword () {
+           where: { email }
+         }]
+       })
+-      if ((data != null) && security.hmac(answer) === data.answer) {
++      if ((data != null) && crypto.timingSafeEqual(Buffer.from(security.hmac(answer)), Buffer.from(data.answer))) {
++        failedAttempts.delete(lockoutKey)
+         const user = await UserModel.findByPk(data.UserId)
+         if (user) {
+           const updatedUser = await user.update({ password: newPassword })
+@@ -46,6 +66,11 @@ export function resetPassword () {
+           res.json({ user: updatedUser })
+         }
+       } else {
++        // Track failed attempts
++        const current = failedAttempts.get(lockoutKey) || { count: 0, lastAttempt: 0 }
++        current.count += 1
++        current.lastAttempt = Date.now()
++        failedAttempts.set(lockoutKey, current)
+         res.status(401).send(res.__('Wrong answer to security question.'))
+       }
+     } catch (error) {
+diff --git a/server.ts b/server.ts
+index 62e21d1..ab675d0 100644
+--- a/server.ts
++++ b/server.ts
+@@ -343,7 +343,7 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
+   app.use('/rest/user/reset-password', rateLimit({
+     windowMs: 5 * 60 * 1000,
+     max: 100,
+-    keyGenerator ({ headers, ip }: { headers: any, ip: any }) { return headers['X-Forwarded-For'] ?? ip } // vuln-code-snippet vuln-line resetPasswordMortyChallenge
++    keyGenerator ({ ip }: { headers: any, ip: any }) { return ip } // vuln-code-snippet vuln-line resetPasswordMortyChallenge
+   }))
+   // vuln-code-snippet end resetPasswordMortyChallenge
+ 
+@@ -604,7 +604,7 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
+   app.post('/rest/basket/:id/checkout', placeOrder())
+   app.put('/rest/basket/:id/coupon/:coupon', utils.asyncHandler(applyCoupon()))
+   app.get('/rest/admin/application-version', utils.asyncHandler(retrieveAppVersion()))
+-  app.get('/rest/admin/application-configuration', utils.asyncHandler(retrieveAppConfiguration()))
++  app.get('/rest/admin/application-configuration', security.isAuthorized(), utils.asyncHandler(retrieveAppConfiguration()))
+   app.get('/rest/repeat-notification', utils.asyncHandler(repeatNotification()))
+   app.get('/rest/continue-code', utils.asyncHandler(continueCode()))
+   app.get('/rest/continue-code-findIt', utils.asyncHandler(continueCodeFindIt()))
+diff --git a/test/server/insecurity.unit.test.ts b/test/server/insecurity.unit.test.ts
+index f8e5c36..090d7f8 100644
+--- a/test/server/insecurity.unit.test.ts
++++ b/test/server/insecurity.unit.test.ts
+@@ -197,10 +197,21 @@ void describe('insecurity', () => {
+   })
+ 
+   void describe('hmac', () => {
+-    void it('returns SHA-256 HMAC with "pa4qacea4VK9t9nGv7yZtwmj" as salt any input string', () => {
+-      assert.equal(security.hmac('admin123'), '6be13e2feeada221f29134db71c0ab0be0e27eccfc0fb436ba4096ba73aafb20')
+-      assert.equal(security.hmac('password'), 'da28fc4354f4a458508a461fbae364720c4249c27f10fccf68317fc4bf6531ed')
+-      assert.equal(security.hmac(''), 'f052179ec5894a2e79befa8060cfcb517f1e14f7f6222af854377b6481ae953e')
++    void it('returns consistent SHA-256 HMAC for the same input', () => {
++      const result1 = security.hmac('admin123')
++      const result2 = security.hmac('admin123')
++      assert.equal(result1, result2)
++    })
++
++    void it('returns different HMAC values for different inputs', () => {
++      assert.notEqual(security.hmac('admin123'), security.hmac('password'))
++      assert.notEqual(security.hmac('password'), security.hmac(''))
++      assert.notEqual(security.hmac('admin123'), security.hmac(''))
++    })
++
++    void it('returns a 64-character hex string', () => {
++      assert.match(security.hmac('admin123'), /^[0-9a-f]{64}$/)
++      assert.match(security.hmac(''), /^[0-9a-f]{64}$/)
+     })
+   })
+ })

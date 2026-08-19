@@ -1,0 +1,20 @@
+diff --git a/server.ts b/server.ts
+index 62e21d1..ed222ef 100644
+--- a/server.ts
++++ b/server.ts
+@@ -420,6 +420,15 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
+   app.post('/api/Users', verify.registerAdminChallenge())
+   app.post('/api/Users', verify.passwordRepeatChallenge()) // vuln-code-snippet hide-end
+   app.post('/api/Users', verify.emptyUserRegistration())
++  /* Strip privileged fields from registration request to prevent privilege escalation */
++  app.post('/api/Users', (req: Request, res: Response, next: NextFunction) => {
++    delete req.body.role
++    delete req.body.isActive
++    delete req.body.deluxeToken
++    delete req.body.totpSecret
++    delete req.body.lastLoginIp
++    next()
++  })
+   /* Unauthorized users are not allowed to access B2B API */
+   app.use('/b2b/v2', security.isAuthorized())
+   /* Check if the quantity is available in stock and limit per user not exceeded, then add item to basket */

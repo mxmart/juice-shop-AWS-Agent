@@ -1,0 +1,28 @@
+diff --git a/routes/order.ts b/routes/order.ts
+index 53190ee..306f3ab 100644
+--- a/routes/order.ts
++++ b/routes/order.ts
+@@ -90,6 +90,10 @@ export function placeOrder () {
+               } else {
+                 itemPrice = price
+               }
++              if (itemPrice <= 0) {
++                next(new Error(`Invalid product price for ${name}. Order cannot be processed.`))
++                return
++              }
+               const itemTotal = itemPrice * BasketItem.quantity
+               const itemBonus = Math.round(itemPrice / 10) * BasketItem.quantity
+               const product = {
+diff --git a/server.ts b/server.ts
+index 62e21d1..7f807f9 100644
+--- a/server.ts
++++ b/server.ts
+@@ -367,7 +367,7 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
+     .delete(security.denyAll())
+   /* Products: Only GET is allowed in order to view products */ // vuln-code-snippet neutral-line changeProductChallenge
+   app.post('/api/Products', security.isAuthorized()) // vuln-code-snippet neutral-line changeProductChallenge
+-  // app.put('/api/Products/:id', security.isAuthorized()) // vuln-code-snippet vuln-line changeProductChallenge
++  app.put('/api/Products/:id', security.isAuthorized()) // vuln-code-snippet fix-line changeProductChallenge
+   app.delete('/api/Products/:id', security.denyAll())
+   /* Challenges: GET list of challenges allowed. Everything else forbidden entirely */
+   app.post('/api/Challenges', security.denyAll())

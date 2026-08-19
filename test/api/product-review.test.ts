@@ -15,7 +15,7 @@ import * as security from '../../lib/insecurity'
 
 let app: Express
 
-const authHeader = { Authorization: `Bearer ${security.authorize()}`, 'content-type': 'application/json' }
+const authHeader = { Authorization: `Bearer ${security.authorize({ data: { email: 'admin@juice-sh.op' } })}`, 'content-type': 'application/json' }
 
 before(async () => {
   const result = await createTestApp()
@@ -48,15 +48,27 @@ void describe('/rest/products/:id/reviews', () => {
     assert.equal(res.status, 400)
   })
 
-  void it('PUT single product review can be created', async () => {
+  void it('PUT single product review can be created by authenticated user', async () => {
     const res = await request(app)
       .put('/rest/products/1/reviews')
+      .set(authHeader)
+      .send({
+        message: 'Lorem Ipsum',
+        author: 'admin@juice-sh.op'
+      })
+    assert.equal(res.status, 201)
+    assert.ok(res.headers['content-type']?.includes('application/json'))
+  })
+
+  void it('PUT single product review cannot be created without authentication', async () => {
+    const res = await request(app)
+      .put('/rest/products/1/reviews')
+      .set({ 'content-type': 'application/json' })
       .send({
         message: 'Lorem Ipsum',
         author: 'Anonymous'
       })
-    assert.equal(res.status, 201)
-    assert.ok(res.headers['content-type']?.includes('application/json'))
+    assert.equal(res.status, 401)
   })
 })
 

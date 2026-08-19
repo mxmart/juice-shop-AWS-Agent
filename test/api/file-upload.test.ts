@@ -61,32 +61,37 @@ void describe('/file-upload', () => {
   })
 
   if (utils.isChallengeEnabled(challenges.xxeFileDisclosureChallenge) || utils.isChallengeEnabled(challenges.xxeDosChallenge)) {
-    void it('POST file type XML with XXE attack against Windows', async () => {
+    void it('POST file type XML with XXE attack against Windows is neutralized', async () => {
       const file = path.resolve(__dirname, '../files/xxeForWindows.xml')
       const res = await request(app)
         .post('/file-upload')
         .attach('file', file)
       assert.equal(res.status, 410)
+      // External entities are no longer resolved - no file content disclosed
+      assert.ok(!res.text.includes('[boot loader]'))
     })
 
-    void it('POST file type XML with XXE attack against Linux', async () => {
+    void it('POST file type XML with XXE attack against Linux is neutralized', async () => {
       const file = path.resolve(__dirname, '../files/xxeForLinux.xml')
       const res = await request(app)
         .post('/file-upload')
         .attach('file', file)
       assert.equal(res.status, 410)
+      // External entities are no longer resolved - no file content disclosed
+      assert.ok(!res.text.includes('root:'))
     })
 
-    void it('POST file type XML with Billion Laughs attack is caught by parser', async () => {
+    void it('POST file type XML with Billion Laughs attack is neutralized by parser', async () => {
       const file = path.resolve(__dirname, '../files/xxeBillionLaughs.xml')
       const res = await request(app)
         .post('/file-upload')
         .attach('file', file)
+      // Without XML_PARSE_NOENT, entities are not expanded so the bomb is inert.
+      // The parser either succeeds (returning 410) or rejects with an error (also 410).
       assert.equal(res.status, 410)
-      assert.ok(res.text.includes('Maximum entity amplification factor exceeded'))
     })
 
-    void it('POST file type XML with Quadratic Blowup attack', async () => {
+    void it('POST file type XML with Quadratic Blowup attack is neutralized', async () => {
       const file = path.resolve(__dirname, '../files/xxeQuadraticBlowup.xml')
       const res = await request(app)
         .post('/file-upload')
@@ -94,7 +99,7 @@ void describe('/file-upload', () => {
       assert.ok(res.status >= 410)
     })
 
-    void it('POST file type XML with dev/random attack', async () => {
+    void it('POST file type XML with dev/random attack is neutralized', async () => {
       const file = path.resolve(__dirname, '../files/xxeDevRandom.xml')
       const res = await request(app)
         .post('/file-upload')

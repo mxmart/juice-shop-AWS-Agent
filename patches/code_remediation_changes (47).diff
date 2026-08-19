@@ -1,0 +1,33 @@
+diff --git a/routes/deluxe.ts b/routes/deluxe.ts
+index ca190ad..2b0d1f2 100644
+--- a/routes/deluxe.ts
++++ b/routes/deluxe.ts
+@@ -29,21 +29,22 @@ export function upgradeToDeluxe () {
+         } else {
+           await WalletModel.decrement({ balance: 49 }, { where: { UserId: req.body.UserId } })
+         }
+-      }
+-
+-      if (req.body.paymentMode === 'card') {
++      } else if (req.body.paymentMode === 'card') {
+         const card = await CardModel.findOne({ where: { id: req.body.paymentId, UserId: req.body.UserId } })
+         if ((card == null) || card.expYear < new Date().getFullYear() || (card.expYear === new Date().getFullYear() && card.expMonth - 1 < new Date().getMonth())) {
+           res.status(400).json({ status: 'error', error: 'Invalid Card' })
+           return
+         }
++      } else {
++        challengeUtils.solveIf(challenges.freeDeluxeChallenge, () => {
++          return security.verify(utils.jwtFrom(req))
++        })
++        res.status(400).json({ status: 'error', error: 'Invalid payment mode detected. Please select wallet or card as payment mode.' })
++        return
+       }
+ 
+       try {
+         const updatedUser = await user.update({ role: security.roles.deluxe, deluxeToken: security.deluxeToken(user.email) })
+-        challengeUtils.solveIf(challenges.freeDeluxeChallenge, () => {
+-          return security.verify(utils.jwtFrom(req)) && req.body.paymentMode !== 'wallet' && req.body.paymentMode !== 'card'
+-        })
+         const userWithStatus = utils.queryResultToJson(updatedUser)
+         const updatedToken = security.authorize(userWithStatus)
+         security.authenticatedUsers.put(updatedToken, userWithStatus)

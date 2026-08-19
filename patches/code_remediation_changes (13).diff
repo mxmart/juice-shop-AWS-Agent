@@ -1,0 +1,41 @@
+diff --git a/lib/insecurity.ts b/lib/insecurity.ts
+index 4a60a90..937d207 100644
+--- a/lib/insecurity.ts
++++ b/lib/insecurity.ts
+@@ -14,7 +14,7 @@ import sanitizeHtmlLib from 'sanitize-html'
+ import sanitizeFilenameLib from 'sanitize-filename'
+ import * as utils from './utils'
+ 
+-// @ts-expect-error FIXME no typescript definitions for z85 :(
++// @ts-expect-error FIXME no typescript definitions for z85 :()
+ import * as z85 from 'z85'
+ 
+ export const publicKey = fs ? fs.readFileSync('encryptionkeys/jwt.pub', 'utf8') : 'placeholder-public-key'
+@@ -38,7 +38,8 @@ interface IAuthenticatedUsers {
+   updateFrom: (req: Request, user: ResponseWithUser) => any
+ }
+ 
+-export const hash = (data: string) => crypto.createHash('md5').update(data).digest('hex')
++const HASH_PEPPER = 'JuiceShop_P3pp3r_S3cr3t!x7Kq'
++export const hash = (data: string) => crypto.createHmac('sha256', HASH_PEPPER).update(data).digest('hex')
+ export const hmac = (data: string) => crypto.createHmac('sha256', 'pa4qacea4VK9t9nGv7yZtwmj').update(data).digest('hex')
+ 
+ export const cutOffPoisonNullByte = (str: string) => {
+diff --git a/test/server/insecurity.unit.test.ts b/test/server/insecurity.unit.test.ts
+index f8e5c36..2697b61 100644
+--- a/test/server/insecurity.unit.test.ts
++++ b/test/server/insecurity.unit.test.ts
+@@ -189,10 +189,10 @@ void describe('insecurity', () => {
+   })
+ 
+   void describe('hash', () => {
+-    void it('returns MD5 hash for any input string', () => {
+-      assert.equal(security.hash('admin123'), '0192023a7bbd73250516f069df18b500')
+-      assert.equal(security.hash('password'), '5f4dcc3b5aa765d61d8327deb882cf99')
+-      assert.equal(security.hash(''), 'd41d8cd98f00b204e9800998ecf8427e')
++    void it('returns HMAC-SHA256 hash for any input string', () => {
++      assert.equal(security.hash('admin123'), '8582fbf77b4d9ae8b33bc77622eac7ca52963034b8d486182d5e6146bc4cfc2f')
++      assert.equal(security.hash('password'), '100702677d0fa14db5789880b92c464b0d0baa582bad4a600390f63a55d0d9d2')
++      assert.equal(security.hash(''), 'cc458448f744a6ff61d94b3ef0ce9fc3e6d78e3046d613d00f4bb8dbf3fa112b')
+     })
+   })

@@ -1,0 +1,48 @@
+diff --git a/routes/trackOrder.ts b/routes/trackOrder.ts
+index 3aabea9..4d18e44 100644
+--- a/routes/trackOrder.ts
++++ b/routes/trackOrder.ts
+@@ -8,16 +8,27 @@ import * as challengeUtils from '../lib/challengeUtils'
+ import { type Request, type Response } from 'express'
+ import * as db from '../data/mongodb'
+ import { challenges } from '../data/datacache'
++import * as security from '../lib/insecurity'
+ 
+ export function trackOrder () {
+   return (req: Request, res: Response) => {
+-    // Truncate id to avoid unintentional RCE
++    const loggedInUser = security.authenticatedUsers.get(req.headers?.authorization?.replace('Bearer ', ''))
++    if (!loggedInUser?.data?.email) {
++      res.status(401).json({ error: 'Unauthorized' })
++      return
++    }
++
++    const email = loggedInUser.data.email
++    const updatedEmail = email.replace(/[aeiou]/gi, '*')
++
++    // Sanitize id to avoid unintentional RCE and XSS
+     const id = !utils.isChallengeEnabled(challenges.reflectedXssChallenge) ? String(req.params.id).replace(/[^\w-]+/g, '') : utils.trunc(req.params.id, 60)
+ 
+     challengeUtils.solveIf(challenges.reflectedXssChallenge, () => { return utils.contains(id, '<iframe src="javascript:alert(`xss`)">') })
+-    db.ordersCollection.find({ $where: `this.orderId === '${id}'` }).then((order: any) => {
++
++    // Use parameterized query to prevent NoSQL injection
++    db.ordersCollection.find({ orderId: id, email: updatedEmail }).then((order: any) => {
+       const result = utils.queryResultToJson(order)
+-      challengeUtils.solveIf(challenges.noSqlOrdersChallenge, () => { return result.data.length > 1 })
+       if (result.data[0] === undefined) {
+         result.data[0] = { orderId: id }
+       }
+diff --git a/server.ts b/server.ts
+index 62e21d1..0a561e5 100644
+--- a/server.ts
++++ b/server.ts
+@@ -614,7 +614,7 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
+   app.put('/rest/continue-code/apply/:continueCode', utils.asyncHandler(restoreProgress.restoreProgress()))
+   app.get('/rest/captcha', utils.asyncHandler(captchas()))
+   app.get('/rest/image-captcha', utils.asyncHandler(imageCaptchas()))
+-  app.get('/rest/track-order/:id', trackOrder())
++  app.get('/rest/track-order/:id', security.isAuthorized(), trackOrder())
+   app.get('/rest/country-mapping', utils.asyncHandler(countryMapping()))
+   app.get('/rest/saveLoginIp', utils.asyncHandler(saveLoginIp()))
+   app.post('/rest/user/data-export', security.appendUserId(), utils.asyncHandler(verifyImageCaptcha()))

@@ -1,0 +1,116 @@
+diff --git a/lib/insecurity.ts b/lib/insecurity.ts
+index 4a60a90..8d7909a 100644
+--- a/lib/insecurity.ts
++++ b/lib/insecurity.ts
+@@ -36,6 +36,8 @@ interface IAuthenticatedUsers {
+   tokenOf: (user: UserModel) => string | undefined
+   from: (req: Request) => ResponseWithUser | undefined
+   updateFrom: (req: Request, user: ResponseWithUser) => any
++  invalidateToken: (token: string) => void
++  invalidateUser: (userId: number) => void
+ }
+ 
+ export const hash = (data: string) => crypto.createHash('md5').update(data).digest('hex')
+@@ -67,6 +69,12 @@ export const sanitizeSecure = (html: string): string => {
+   }
+ }
+ 
++export const secureCookieOptions = {
++  httpOnly: true,
++  secure: process.env.NODE_ENV === 'production',
++  sameSite: 'strict' as const
++}
++
+ export const authenticatedUsers: IAuthenticatedUsers = {
+   tokenMap: {},
+   idMap: {},
+@@ -87,6 +95,25 @@ export const authenticatedUsers: IAuthenticatedUsers = {
+   updateFrom: function (req: Request, user: ResponseWithUser) {
+     const token = utils.jwtFrom(req)
+     this.put(token, user)
++  },
++  invalidateToken: function (token: string) {
++    if (token) {
++      const unquotedToken = utils.unquote(token)
++      const user = this.tokenMap[unquotedToken]
++      if (user) {
++        delete this.idMap[user.data.id]
++      }
++      delete this.tokenMap[unquotedToken]
++    }
++  },
++  invalidateUser: function (userId: number) {
++    if (userId) {
++      const token = this.idMap[userId]
++      if (token) {
++        delete this.tokenMap[token]
++        delete this.idMap[userId]
++      }
++    }
+   }
+ }
+ 
+@@ -189,7 +216,7 @@ export const updateAuthenticatedUsers = () => (req: Request, res: Response, next
+     jwt.verify(token, publicKey, (err: Error | null, decoded: any) => {
+       if (err === null && decoded?.data !== undefined) {
+         authenticatedUsers.put(token, decoded)
+-        res.cookie('token', token)
++        res.cookie('token', token, secureCookieOptions)
+       }
+     })
+   }
+diff --git a/routes/changePassword.ts b/routes/changePassword.ts
+index bef4d8e..6735392 100644
+--- a/routes/changePassword.ts
++++ b/routes/changePassword.ts
+@@ -53,6 +53,8 @@ export function changePassword () {
+         challenges.changePasswordBenderChallenge,
+         () => user.id === 3 && !currentPassword && user.password === security.hash('slurmCl4ssic')
+       )
++      // Invalidate the old token after password change
++      security.authenticatedUsers.invalidateToken(token)
+       res.json({ user })
+     } catch (error) {
+       next(error)
+diff --git a/routes/dataErasure.ts b/routes/dataErasure.ts
+index a8fea2c..2270edf 100644
+--- a/routes/dataErasure.ts
++++ b/routes/dataErasure.ts
+@@ -85,6 +85,8 @@ router.post('/', (req: Request<Record<string, unknown>, Record<string, unknown>,
+         deletionRequested: true
+       })
+ 
++      // Invalidate the user's session token before clearing the cookie
++      security.authenticatedUsers.invalidateToken(req.cookies.token)
+       res.clearCookie('token')
+ 
+       const themeKey = config.get<string>('application.theme') as keyof typeof themes
+diff --git a/routes/resetPassword.ts b/routes/resetPassword.ts
+index b5601da..a043067 100644
+--- a/routes/resetPassword.ts
++++ b/routes/resetPassword.ts
+@@ -42,6 +42,8 @@ export function resetPassword () {
+         const user = await UserModel.findByPk(data.UserId)
+         if (user) {
+           const updatedUser = await user.update({ password: newPassword })
++          // Invalidate existing session tokens after password reset
++          security.authenticatedUsers.invalidateUser(user.id)
+           verifySecurityAnswerChallenges(updatedUser, answer)
+           res.json({ user: updatedUser })
+         }
+diff --git a/routes/updateUserProfile.ts b/routes/updateUserProfile.ts
+index 0d7302f..4601866 100644
+--- a/routes/updateUserProfile.ts
++++ b/routes/updateUserProfile.ts
+@@ -38,8 +38,10 @@ export function updateUserProfile () {
+       const savedUser = await user.update({ username: req.body.username })
+       const userWithStatus = utils.queryResultToJson(savedUser)
+       const updatedToken = security.authorize(userWithStatus)
++      // Invalidate old token before storing the new one
++      security.authenticatedUsers.invalidateToken(req.cookies.token)
+       security.authenticatedUsers.put(updatedToken, userWithStatus)
+-      res.cookie('token', updatedToken)
++      res.cookie('token', updatedToken, security.secureCookieOptions)
+       res.location(process.env.BASE_PATH + '/profile')
+       res.redirect(process.env.BASE_PATH + '/profile')
+     } catch (error) {

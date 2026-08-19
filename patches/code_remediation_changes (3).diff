@@ -1,0 +1,18 @@
+diff --git a/server.ts b/server.ts
+index 62e21d1..75f31d1 100644
+--- a/server.ts
++++ b/server.ts
+@@ -418,6 +418,13 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
+     next()
+   })
+   app.post('/api/Users', verify.registerAdminChallenge())
++  /* Strip role field from registration request to prevent privilege escalation */
++  app.post('/api/Users', (req: Request, res: Response, next: NextFunction) => {
++    if (req.body) {
++      delete req.body.role
++    }
++    next()
++  })
+   app.post('/api/Users', verify.passwordRepeatChallenge()) // vuln-code-snippet hide-end
+   app.post('/api/Users', verify.emptyUserRegistration())
+   /* Unauthorized users are not allowed to access B2B API */

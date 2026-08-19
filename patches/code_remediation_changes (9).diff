@@ -1,0 +1,483 @@
+diff --git a/lib/logger.ts b/lib/logger.ts
+index 503f436..b96812d 100644
+--- a/lib/logger.ts
++++ b/lib/logger.ts
+@@ -4,10 +4,27 @@
+  */
+ 
+ import * as winston from 'winston'
++import path from 'node:path'
++import fs from 'node:fs'
++
++const logsDir = path.resolve('logs')
++if (!fs.existsSync(logsDir)) {
++  fs.mkdirSync(logsDir, { recursive: true })
++}
+ 
+ export default winston.createLogger({
+   transports: [
+-    new winston.transports.Console({ level: process.env.NODE_ENV === 'test' ? 'error' : 'info' })
++    new winston.transports.Console({ level: process.env.NODE_ENV === 'test' ? 'error' : 'info' }),
++    new winston.transports.File({
++      filename: path.resolve('logs/application.log'),
++      level: 'info',
++      maxsize: 10 * 1024 * 1024, // 10MB per file
++      maxFiles: 90, // Retain 90 rotated files for adequate audit trail
++      tailable: true
++    })
+   ],
+-  format: winston.format.simple()
++  format: winston.format.combine(
++    winston.format.timestamp({ format: 'YYYY-MM-DDTHH:mm:ss.SSSZ' }),
++    winston.format.json()
++  )
+ })
+diff --git a/lib/securityAuditLogger.ts b/lib/securityAuditLogger.ts
+new file mode 100644
+index 0000000..66a49d6
+--- /dev/null
++++ b/lib/securityAuditLogger.ts
+@@ -0,0 +1,87 @@
++/*
++ * Copyright (c) 2014-2026 Bjoern Kimminich & the OWASP Juice Shop contributors.
++ * SPDX-License-Identifier: MIT
++ */
++
++import * as winston from 'winston'
++import path from 'node:path'
++import fs from 'node:fs'
++
++const logsDir = path.resolve('logs')
++if (!fs.existsSync(logsDir)) {
++  fs.mkdirSync(logsDir, { recursive: true })
++}
++
++export enum SecurityEventType {
++  LOGIN_SUCCESS = 'LOGIN_SUCCESS',
++  LOGIN_FAILURE = 'LOGIN_FAILURE',
++  LOGIN_2FA_REQUIRED = 'LOGIN_2FA_REQUIRED',
++  PASSWORD_CHANGE_SUCCESS = 'PASSWORD_CHANGE_SUCCESS',
++  PASSWORD_CHANGE_FAILURE = 'PASSWORD_CHANGE_FAILURE',
++  PASSWORD_RESET_SUCCESS = 'PASSWORD_RESET_SUCCESS',
++  PASSWORD_RESET_FAILURE = 'PASSWORD_RESET_FAILURE',
++  WALLET_BALANCE_READ = 'WALLET_BALANCE_READ',
++  WALLET_BALANCE_MODIFIED = 'WALLET_BALANCE_MODIFIED',
++  WALLET_BALANCE_MODIFICATION_FAILURE = 'WALLET_BALANCE_MODIFICATION_FAILURE',
++  B2B_ORDER_SUCCESS = 'B2B_ORDER_SUCCESS',
++  B2B_ORDER_RCE_ATTEMPT = 'B2B_ORDER_RCE_ATTEMPT',
++  B2B_ORDER_FAILURE = 'B2B_ORDER_FAILURE',
++  ADMIN_ACTION = 'ADMIN_ACTION',
++  FILE_UPLOAD = 'FILE_UPLOAD'
++}
++
++export interface SecurityEvent {
++  eventType: SecurityEventType
++  timestamp: string
++  sourceIp?: string
++  userId?: number | string
++  email?: string
++  success: boolean
++  message: string
++  metadata?: Record<string, unknown>
++}
++
++const securityAuditLogger = winston.createLogger({
++  level: 'info',
++  format: winston.format.combine(
++    winston.format.timestamp({ format: 'YYYY-MM-DDTHH:mm:ss.SSSZ' }),
++    winston.format.json()
++  ),
++  defaultMeta: { service: 'juice-shop', logType: 'security-audit' },
++  transports: [
++    new winston.transports.File({
++      filename: path.resolve('logs/security-audit.log'),
++      maxsize: 10 * 1024 * 1024, // 10MB per file
++      maxFiles: 90, // Keep 90 days of rotated files
++      tailable: true
++    }),
++    new winston.transports.Console({
++      level: process.env.NODE_ENV === 'test' ? 'error' : 'info',
++      format: winston.format.combine(
++        winston.format.timestamp(),
++        winston.format.json()
++      )
++    })
++  ]
++})
++
++export function logSecurityEvent (event: SecurityEvent): void {
++  const logEntry = {
++    eventType: event.eventType,
++    timestamp: event.timestamp || new Date().toISOString(),
++    sourceIp: event.sourceIp || 'unknown',
++    userId: event.userId || 'anonymous',
++    email: event.email || 'unknown',
++    success: event.success,
++    message: event.message,
++    ...(event.metadata && { metadata: event.metadata })
++  }
++
++  if (event.success) {
++    securityAuditLogger.info(logEntry)
++  } else {
++    securityAuditLogger.warn(logEntry)
++  }
++}
++
++export default securityAuditLogger
+diff --git a/routes/b2bOrder.ts b/routes/b2bOrder.ts
+index a3b5e39..c625499 100644
+--- a/routes/b2bOrder.ts
++++ b/routes/b2bOrder.ts
+@@ -12,27 +12,61 @@ import * as challengeUtils from '../lib/challengeUtils'
+ import { challenges } from '../data/datacache'
+ import * as security from '../lib/insecurity'
+ import * as utils from '../lib/utils'
++import { logSecurityEvent, SecurityEventType } from '../lib/securityAuditLogger'
+ 
+ export function b2bOrder () {
+-  return ({ body }: Request, res: Response, next: NextFunction) => {
++  return ({ body, ip, connection }: Request, res: Response, next: NextFunction) => {
++    const sourceIp = ip || connection.remoteAddress || 'unknown'
+     if (utils.isChallengeEnabled(challenges.rceChallenge) || utils.isChallengeEnabled(challenges.rceOccupyChallenge)) {
+       const orderLinesData = body.orderLinesData || ''
+       try {
+         const sandbox = { safeEval, orderLinesData }
+         vm.createContext(sandbox)
+         vm.runInContext('safeEval(orderLinesData)', sandbox, { timeout: 2000 })
++        logSecurityEvent({
++          eventType: SecurityEventType.B2B_ORDER_SUCCESS,
++          timestamp: new Date().toISOString(),
++          sourceIp,
++          success: true,
++          message: 'B2B order processed successfully',
++          metadata: { cid: body.cid }
++        })
+         res.json({ cid: body.cid, orderNo: uniqueOrderNumber(), paymentDue: dateTwoWeeksFromNow() })
+       } catch (err) {
+         if (utils.getErrorMessage(err).match(/Script execution timed out.*/) != null) {
++          logSecurityEvent({
++            eventType: SecurityEventType.B2B_ORDER_RCE_ATTEMPT,
++            timestamp: new Date().toISOString(),
++            sourceIp,
++            success: false,
++            message: 'B2B order RCE attempt detected - script execution timed out',
++            metadata: { cid: body.cid, orderLinesDataLength: orderLinesData.length }
++          })
+           challengeUtils.solveIf(challenges.rceOccupyChallenge, () => { return true })
+           res.status(503)
+           next(new Error('Sorry, we are temporarily not available! Please try again later.'))
+         } else {
++          logSecurityEvent({
++            eventType: SecurityEventType.B2B_ORDER_RCE_ATTEMPT,
++            timestamp: new Date().toISOString(),
++            sourceIp,
++            success: false,
++            message: 'B2B order RCE attempt detected - evaluation error',
++            metadata: { cid: body.cid, error: utils.getErrorMessage(err) }
++          })
+           challengeUtils.solveIf(challenges.rceChallenge, () => { return utils.getErrorMessage(err) === 'Infinite loop detected - reached max iterations' })
+           next(err)
+         }
+       }
+     } else {
++      logSecurityEvent({
++        eventType: SecurityEventType.B2B_ORDER_SUCCESS,
++        timestamp: new Date().toISOString(),
++        sourceIp,
++        success: true,
++        message: 'B2B order processed successfully',
++        metadata: { cid: body.cid }
++      })
+       res.json({ cid: body.cid, orderNo: uniqueOrderNumber(), paymentDue: dateTwoWeeksFromNow() })
+     }
+   }
+diff --git a/routes/changePassword.ts b/routes/changePassword.ts
+index bef4d8e..c7d658b 100644
+--- a/routes/changePassword.ts
++++ b/routes/changePassword.ts
+@@ -8,6 +8,7 @@ import * as challengeUtils from '../lib/challengeUtils'
+ import { challenges } from '../data/datacache'
+ import { UserModel } from '../models/user'
+ import * as security from '../lib/insecurity'
++import { logSecurityEvent, SecurityEventType } from '../lib/securityAuditLogger'
+ 
+ export function changePassword () {
+   return async ({ query, headers, connection }: Request, res: Response, next: NextFunction) => {
+@@ -15,6 +16,7 @@ export function changePassword () {
+     const newPassword = query.new as string
+     const newPasswordInString = newPassword?.toString()
+     const repeatPassword = query.repeat
++    const sourceIp = connection.remoteAddress || 'unknown'
+ 
+     if (!newPassword || newPassword === 'undefined') {
+       res.status(401).send(res.__('Password cannot be empty.'))
+@@ -26,17 +28,40 @@ export function changePassword () {
+ 
+     const token = headers.authorization ? headers.authorization.substr('Bearer='.length) : null
+     if (token === null) {
++      logSecurityEvent({
++        eventType: SecurityEventType.PASSWORD_CHANGE_FAILURE,
++        timestamp: new Date().toISOString(),
++        sourceIp,
++        success: false,
++        message: 'Password change attempted without authorization token'
++      })
+       next(new Error('Blocked illegal activity by ' + connection.remoteAddress))
+       return
+     }
+ 
+     const loggedInUser = security.authenticatedUsers.get(token)
+     if (!loggedInUser) {
++      logSecurityEvent({
++        eventType: SecurityEventType.PASSWORD_CHANGE_FAILURE,
++        timestamp: new Date().toISOString(),
++        sourceIp,
++        success: false,
++        message: 'Password change attempted with invalid token'
++      })
+       next(new Error('Blocked illegal activity by ' + connection.remoteAddress))
+       return
+     }
+ 
+     if (currentPassword && security.hash(currentPassword) !== loggedInUser.data.password) {
++      logSecurityEvent({
++        eventType: SecurityEventType.PASSWORD_CHANGE_FAILURE,
++        timestamp: new Date().toISOString(),
++        sourceIp,
++        userId: loggedInUser.data.id,
++        email: loggedInUser.data.email,
++        success: false,
++        message: 'Password change failed due to incorrect current password'
++      })
+       res.status(401).send(res.__('Current password is not correct.'))
+       return
+     }
+@@ -49,6 +74,16 @@ export function changePassword () {
+       }
+ 
+       await user.update({ password: newPasswordInString })
++      logSecurityEvent({
++        eventType: SecurityEventType.PASSWORD_CHANGE_SUCCESS,
++        timestamp: new Date().toISOString(),
++        sourceIp,
++        userId: loggedInUser.data.id,
++        email: loggedInUser.data.email,
++        success: true,
++        message: 'Password successfully changed',
++        metadata: { currentPasswordProvided: !!currentPassword }
++      })
+       challengeUtils.solveIf(
+         challenges.changePasswordBenderChallenge,
+         () => user.id === 3 && !currentPassword && user.password === security.hash('slurmCl4ssic')
+diff --git a/routes/login.ts b/routes/login.ts
+index fb9fce3..a4dde24 100644
+--- a/routes/login.ts
++++ b/routes/login.ts
+@@ -13,16 +13,26 @@ import { UserModel } from '../models/user'
+ import * as models from '../models/index'
+ import { type User } from '../data/types'
+ import * as utils from '../lib/utils'
++import { logSecurityEvent, SecurityEventType } from '../lib/securityAuditLogger'
+ 
+ // vuln-code-snippet start loginAdminChallenge loginBenderChallenge loginJimChallenge
+ export function login () {
+-  function afterLogin (user: User, res: Response, next: NextFunction) {
++  function afterLogin (user: User, res: Response, next: NextFunction, sourceIp: string) {
+     verifyPostLoginChallenges(user) // vuln-code-snippet hide-line
+     BasketModel.findOrCreate({ where: { UserId: user.id } })
+       .then(([basket]: [BasketModel, boolean]) => {
+         const authenticatedUser = { data: user, bid: basket.id } // keep track of original basket
+         const token = security.authorize(authenticatedUser)
+         security.authenticatedUsers.put(token, authenticatedUser)
++        logSecurityEvent({
++          eventType: SecurityEventType.LOGIN_SUCCESS,
++          timestamp: new Date().toISOString(),
++          sourceIp,
++          userId: user.id,
++          email: user.email,
++          success: true,
++          message: `User successfully authenticated`
++        })
+         res.json({ authentication: { token, bid: basket.id, umail: user.email } })
+       }).catch((error: Error) => {
+         next(error)
+@@ -30,11 +40,21 @@ export function login () {
+   }
+ 
+   return (req: Request, res: Response, next: NextFunction) => {
++    const sourceIp = req.ip || req.connection.remoteAddress || 'unknown'
+     verifyPreLoginChallenges(req) // vuln-code-snippet hide-line
+     models.sequelize.query(`SELECT * FROM Users WHERE email = '${req.body.email || ''}' AND password = '${security.hash(req.body.password || '')}' AND deletedAt IS NULL`, { model: UserModel, plain: true }) // vuln-code-snippet vuln-line loginAdminChallenge loginBenderChallenge loginJimChallenge
+       .then((authenticatedUser) => { // vuln-code-snippet neutral-line loginAdminChallenge loginBenderChallenge loginJimChallenge
+         const user = utils.queryResultToJson(authenticatedUser)
+         if (user.data?.id && user.data.totpSecret !== '') {
++          logSecurityEvent({
++            eventType: SecurityEventType.LOGIN_2FA_REQUIRED,
++            timestamp: new Date().toISOString(),
++            sourceIp,
++            userId: user.data.id,
++            email: user.data.email,
++            success: true,
++            message: `User requires 2FA verification`
++          })
+           res.status(401).json({
+             status: 'totp_token_required',
+             data: {
+@@ -45,8 +65,16 @@ export function login () {
+             }
+           })
+         } else if (user.data?.id) {
+-          afterLogin(user.data, res, next)
++          afterLogin(user.data, res, next, sourceIp)
+         } else {
++          logSecurityEvent({
++            eventType: SecurityEventType.LOGIN_FAILURE,
++            timestamp: new Date().toISOString(),
++            sourceIp,
++            email: req.body.email || 'unknown',
++            success: false,
++            message: `Failed login attempt with invalid credentials`
++          })
+           res.status(401).send(res.__('Invalid email or password.'))
+         }
+       }).catch((error: Error) => {
+diff --git a/routes/resetPassword.ts b/routes/resetPassword.ts
+index b5601da..ba4a90b 100644
+--- a/routes/resetPassword.ts
++++ b/routes/resetPassword.ts
+@@ -12,6 +12,7 @@ import * as challengeUtils from '../lib/challengeUtils'
+ import { challenges, users } from '../data/datacache'
+ import * as security from '../lib/insecurity'
+ import { UserModel } from '../models/user'
++import { logSecurityEvent, SecurityEventType } from '../lib/securityAuditLogger'
+ 
+ export function resetPassword () {
+   return async ({ body, connection }: Request, res: Response, next: NextFunction) => {
+@@ -19,7 +20,17 @@ export function resetPassword () {
+     const answer = body.answer
+     const newPassword = body.new
+     const repeatPassword = body.repeat
++    const sourceIp = connection.remoteAddress || 'unknown'
++
+     if (!email || !answer) {
++      logSecurityEvent({
++        eventType: SecurityEventType.PASSWORD_RESET_FAILURE,
++        timestamp: new Date().toISOString(),
++        sourceIp,
++        email: email || 'unknown',
++        success: false,
++        message: 'Password reset blocked due to missing email or security answer'
++      })
+       next(new Error('Blocked illegal activity by ' + connection.remoteAddress))
+       return
+     }
+@@ -42,10 +53,27 @@ export function resetPassword () {
+         const user = await UserModel.findByPk(data.UserId)
+         if (user) {
+           const updatedUser = await user.update({ password: newPassword })
++          logSecurityEvent({
++            eventType: SecurityEventType.PASSWORD_RESET_SUCCESS,
++            timestamp: new Date().toISOString(),
++            sourceIp,
++            userId: user.id,
++            email,
++            success: true,
++            message: 'Password successfully reset via security question'
++          })
+           verifySecurityAnswerChallenges(updatedUser, answer)
+           res.json({ user: updatedUser })
+         }
+       } else {
++        logSecurityEvent({
++          eventType: SecurityEventType.PASSWORD_RESET_FAILURE,
++          timestamp: new Date().toISOString(),
++          sourceIp,
++          email,
++          success: false,
++          message: 'Password reset failed due to incorrect security answer'
++        })
+         res.status(401).send(res.__('Wrong answer to security question.'))
+       }
+     } catch (error) {
+diff --git a/routes/wallet.ts b/routes/wallet.ts
+index 15629bb..ec30e4c 100644
+--- a/routes/wallet.ts
++++ b/routes/wallet.ts
+@@ -6,11 +6,20 @@
+ import { type Request, type Response, type NextFunction } from 'express'
+ import { WalletModel } from '../models/wallet'
+ import { CardModel } from '../models/card'
++import { logSecurityEvent, SecurityEventType } from '../lib/securityAuditLogger'
+ 
+ export function getWalletBalance () {
+   return async (req: Request, res: Response, next: NextFunction) => {
+     const wallet = await WalletModel.findOne({ where: { UserId: req.body.UserId } })
+     if (wallet != null) {
++      logSecurityEvent({
++        eventType: SecurityEventType.WALLET_BALANCE_READ,
++        timestamp: new Date().toISOString(),
++        sourceIp: req.ip || req.connection.remoteAddress || 'unknown',
++        userId: req.body.UserId,
++        success: true,
++        message: 'Wallet balance retrieved'
++      })
+       res.status(200).json({ status: 'success', data: wallet.balance })
+     } else {
+       res.status(404).json({ status: 'error' })
+@@ -21,15 +30,43 @@ export function getWalletBalance () {
+ export function addWalletBalance () {
+   return async (req: Request, res: Response, next: NextFunction) => {
+     const cardId = req.body.paymentId
++    const sourceIp = req.ip || req.connection.remoteAddress || 'unknown'
+     const card = cardId ? await CardModel.findOne({ where: { id: cardId, UserId: req.body.UserId } }) : null
+     if (card != null) {
+       try {
+         await WalletModel.increment({ balance: req.body.balance }, { where: { UserId: req.body.UserId } })
++        logSecurityEvent({
++          eventType: SecurityEventType.WALLET_BALANCE_MODIFIED,
++          timestamp: new Date().toISOString(),
++          sourceIp,
++          userId: req.body.UserId,
++          success: true,
++          message: 'Wallet balance credited',
++          metadata: { amount: req.body.balance, paymentId: cardId }
++        })
+         res.status(200).json({ status: 'success', data: req.body.balance })
+       } catch {
++        logSecurityEvent({
++          eventType: SecurityEventType.WALLET_BALANCE_MODIFICATION_FAILURE,
++          timestamp: new Date().toISOString(),
++          sourceIp,
++          userId: req.body.UserId,
++          success: false,
++          message: 'Wallet balance modification failed',
++          metadata: { amount: req.body.balance, paymentId: cardId }
++        })
+         res.status(404).json({ status: 'error' })
+       }
+     } else {
++      logSecurityEvent({
++        eventType: SecurityEventType.WALLET_BALANCE_MODIFICATION_FAILURE,
++        timestamp: new Date().toISOString(),
++        sourceIp,
++        userId: req.body.UserId,
++        success: false,
++        message: 'Wallet balance modification rejected - invalid payment method',
++        metadata: { paymentId: cardId }
++      })
+       res.status(402).json({ status: 'error', message: 'Payment not accepted.' })
+     }
+   }
+diff --git a/server.ts b/server.ts
+index 62e21d1..f464d64 100644
+--- a/server.ts
++++ b/server.ts
+@@ -333,7 +333,7 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
+     audit_file: 'logs/audit.json',
+     frequency: 'daily',
+     verbose: false,
+-    max_logs: '2d'
++    max_logs: '90d'
+   })
+   app.use(morgan('combined', { stream: accessLogStream }))

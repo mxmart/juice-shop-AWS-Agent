@@ -1,0 +1,96 @@
+diff --git a/routes/basket.ts b/routes/basket.ts
+index c916bb5..3249309 100644
+--- a/routes/basket.ts
++++ b/routes/basket.ts
+@@ -16,12 +16,25 @@ export function retrieveBasket () {
+   return async (req: Request, res: Response, next: NextFunction) => {
+     try {
+       const id = req.params.id
+-      const basket = await BasketModel.findOne({ where: { id }, include: [{ model: ProductModel, paranoid: false, as: 'Products' }] })
++      const user = security.authenticatedUsers.from(req)
++      const userId = user?.data?.id
++
++      if (!userId) {
++        res.status(401).json({ error: 'Unauthenticated user.' })
++        return
++      }
++
++      const basket = await BasketModel.findOne({ where: { id, UserId: userId }, include: [{ model: ProductModel, paranoid: false, as: 'Products' }] })
+       /* jshint eqeqeq:false */
+       challengeUtils.solveIf(challenges.basketAccessChallenge, () => {
+-        const user = security.authenticatedUsers.from(req)
+         return user && id && id !== 'undefined' && id !== 'null' && id !== 'NaN' && user.bid && user?.bid != parseInt(id, 10) // eslint-disable-line eqeqeq
+       })
++
++      if (!basket) {
++        res.status(403).json({ error: 'Unauthorized basket access.' })
++        return
++      }
++
+       if (((basket?.Products) != null) && basket.Products.length > 0) {
+         for (let i = 0; i < basket.Products.length; i++) {
+           basket.Products[i].name = req.__(basket.Products[i].name)
+diff --git a/routes/coupon.ts b/routes/coupon.ts
+index 729688b..d86ae1a 100644
+--- a/routes/coupon.ts
++++ b/routes/coupon.ts
+@@ -8,16 +8,24 @@ import { BasketModel } from '../models/basket'
+ import * as security from '../lib/insecurity'
+ 
+ export function applyCoupon () {
+-  return async ({ params }: Request, res: Response, next: NextFunction) => {
++  return async (req: Request, res: Response, next: NextFunction) => {
+     try {
+-      const id = params.id
+-      let coupon: string | undefined | null = params.coupon ? decodeURIComponent(params.coupon) : undefined
++      const id = req.params.id
++      const user = security.authenticatedUsers.from(req)
++      const userId = user?.data?.id
++
++      if (!userId) {
++        res.status(401).json({ error: 'Unauthenticated user.' })
++        return
++      }
++
++      let coupon: string | undefined | null = req.params.coupon ? decodeURIComponent(req.params.coupon) : undefined
+       const discount = security.discountFromCoupon(coupon)
+       coupon = discount ? coupon : null
+ 
+-      const basket = await BasketModel.findByPk(id)
++      const basket = await BasketModel.findOne({ where: { id, UserId: userId } })
+       if (!basket) {
+-        next(new Error(`Basket with id=${id} does not exist.`))
++        res.status(403).json({ error: 'Unauthorized basket access.' })
+         return
+       }
+ 
+diff --git a/routes/order.ts b/routes/order.ts
+index 53190ee..50dc331 100644
+--- a/routes/order.ts
++++ b/routes/order.ts
+@@ -32,7 +32,15 @@ interface Product {
+ export function placeOrder () {
+   return (req: Request, res: Response, next: NextFunction) => {
+     const id = req.params.id
+-    BasketModel.findOne({ where: { id }, include: [{ model: ProductModel, paranoid: false, as: 'Products' }] })
++    const user = security.authenticatedUsers.from(req)
++    const userId = user?.data?.id
++
++    if (!userId) {
++      res.status(401).json({ error: 'Unauthenticated user.' })
++      return
++    }
++
++    BasketModel.findOne({ where: { id, UserId: userId }, include: [{ model: ProductModel, paranoid: false, as: 'Products' }] })
+       .then(async (basket: BasketModel | null) => {
+         if (basket != null) {
+           const customer = security.authenticatedUsers.from(req)
+@@ -179,7 +187,7 @@ export function placeOrder () {
+             next(error)
+           })
+         } else {
+-          next(new Error(`Basket with id=${id} does not exist.`))
++          res.status(403).json({ error: 'Unauthorized basket access.' })
+         }
+       }).catch((error: unknown) => {
+         next(error)

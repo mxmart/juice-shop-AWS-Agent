@@ -1,0 +1,100 @@
+diff --git a/lib/insecurity.ts b/lib/insecurity.ts
+index 4a60a90..8c0ee46 100644
+--- a/lib/insecurity.ts
++++ b/lib/insecurity.ts
+@@ -90,6 +90,55 @@ export const authenticatedUsers: IAuthenticatedUsers = {
+   }
+ }
+ 
++// Server-side store for 2FA temporary token nonces.
++// Maps nonce -> { userId, createdAt } to prevent forged tmpTokens from bypassing 2FA.
++const TWO_FA_TOKEN_EXPIRY_MS = 5 * 60 * 1000 // 5 minutes
++const twoFactorTokenStore: Map<string, { userId: number, createdAt: number }> = new Map()
++
++/**
++ * Generates a cryptographically random nonce, stores it server-side mapped to the userId,
++ * and returns the nonce. This nonce is included in the tmpToken to tie it to a legitimate login attempt.
++ */
++export const generateTwoFactorNonce = (userId: number): string => {
++  // Clean up expired entries periodically
++  const now = Date.now()
++  for (const [key, value] of twoFactorTokenStore.entries()) {
++    if (now - value.createdAt > TWO_FA_TOKEN_EXPIRY_MS) {
++      twoFactorTokenStore.delete(key)
++    }
++  }
++
++  const nonce = crypto.randomBytes(32).toString('hex')
++  twoFactorTokenStore.set(nonce, { userId, createdAt: now })
++  return nonce
++}
++
++/**
++ * Validates a 2FA nonce against the server-side store.
++ * Returns true if the nonce exists, matches the userId, and has not expired.
++ * The nonce is consumed (deleted) upon successful validation to prevent replay.
++ */
++export const validateTwoFactorNonce = (nonce: string, userId: number): boolean => {
++  const entry = twoFactorTokenStore.get(nonce)
++  if (!entry) {
++    return false
++  }
++
++  const now = Date.now()
++  if (now - entry.createdAt > TWO_FA_TOKEN_EXPIRY_MS) {
++    twoFactorTokenStore.delete(nonce)
++    return false
++  }
++
++  if (entry.userId !== userId) {
++    return false
++  }
++
++  // Consume the nonce to prevent replay attacks
++  twoFactorTokenStore.delete(nonce)
++  return true
++}
++
+ export const userEmailFrom = ({ headers }: any) => {
+   return headers ? headers['x-user-email'] : undefined
+ }
+diff --git a/routes/2fa.ts b/routes/2fa.ts
+index 389714b..c10c347 100644
+--- a/routes/2fa.ts
++++ b/routes/2fa.ts
+@@ -17,12 +17,16 @@ export async function verify (req: Request, res: Response) {
+   const { tmpToken, totpToken } = req.body
+ 
+   try {
+-    const { userId, type } = security.verify(tmpToken) && security.decode(tmpToken)
++    const { userId, nonce, type } = security.verify(tmpToken) && security.decode(tmpToken)
+ 
+     if (type !== 'password_valid_needs_second_factor_token') {
+       throw new Error('Invalid token type')
+     }
+ 
++    if (!nonce || !security.validateTwoFactorNonce(nonce, userId)) {
++      throw new Error('Invalid or expired 2FA token')
++    }
++
+     const user = await UserModel.findByPk(userId)
+     if (user == null) {
+       throw new Error('No such user found!')
+diff --git a/routes/login.ts b/routes/login.ts
+index fb9fce3..7476737 100644
+--- a/routes/login.ts
++++ b/routes/login.ts
+@@ -35,11 +35,13 @@ export function login () {
+       .then((authenticatedUser) => { // vuln-code-snippet neutral-line loginAdminChallenge loginBenderChallenge loginJimChallenge
+         const user = utils.queryResultToJson(authenticatedUser)
+         if (user.data?.id && user.data.totpSecret !== '') {
++          const nonce = security.generateTwoFactorNonce(user.data.id)
+           res.status(401).json({
+             status: 'totp_token_required',
+             data: {
+               tmpToken: security.authorize({
+                 userId: user.data.id,
++                nonce,
+                 type: 'password_valid_needs_second_factor_token'
+               })
+             }

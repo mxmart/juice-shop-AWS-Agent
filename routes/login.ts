@@ -21,7 +21,9 @@ export function login () {
     BasketModel.findOrCreate({ where: { UserId: user.id } })
       .then(([basket]: [BasketModel, boolean]) => {
         const authenticatedUser = { data: user, bid: basket.id } // keep track of original basket
-        const token = security.authorize(authenticatedUser)
+        const { password, totpSecret, ...sanitizedUserData } = user as any
+        const tokenPayload = { data: sanitizedUserData, bid: basket.id }
+        const token = security.authorize(tokenPayload)
         security.authenticatedUsers.put(token, authenticatedUser)
         res.json({ authentication: { token, bid: basket.id, umail: user.email } })
       }).catch((error: Error) => {
@@ -35,11 +37,13 @@ export function login () {
       .then((authenticatedUser) => { // vuln-code-snippet neutral-line loginAdminChallenge loginBenderChallenge loginJimChallenge
         const user = utils.queryResultToJson(authenticatedUser)
         if (user.data?.id && user.data.totpSecret !== '') {
+          const nonce = security.generateTwoFactorNonce(user.data.id)
           res.status(401).json({
             status: 'totp_token_required',
             data: {
               tmpToken: security.authorize({
                 userId: user.data.id,
+                nonce,
                 type: 'password_valid_needs_second_factor_token'
               })
             }

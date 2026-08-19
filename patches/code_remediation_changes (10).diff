@@ -1,0 +1,112 @@
+diff --git a/lib/insecurity.ts b/lib/insecurity.ts
+index 4a60a90..4979a88 100644
+--- a/lib/insecurity.ts
++++ b/lib/insecurity.ts
+@@ -20,6 +20,8 @@ import * as z85 from 'z85'
+ export const publicKey = fs ? fs.readFileSync('encryptionkeys/jwt.pub', 'utf8') : 'placeholder-public-key'
+ const privateKey = '-----BEGIN RSA PRIVATE KEY-----\r\nMIICXAIBAAKBgQDNwqLEe9wgTXCbC7+RPdDbBbeqjdbs4kOPOIGzqLpXvJXlxxW8iMz0EaM4BKUqYsIa+ndv3NAn2RxCd5ubVdJJcX43zO6Ko0TFEZx/65gY3BE0O6syCEmUP4qbSd6exou/F+WTISzbQ5FBVPVmhnYhG/kpwt/cIxK5iUn5hm+4tQIDAQABAoGBAI+8xiPoOrA+KMnG/T4jJsG6TsHQcDHvJi7o1IKC/hnIXha0atTX5AUkRRce95qSfvKFweXdJXSQ0JMGJyfuXgU6dI0TcseFRfewXAa/ssxAC+iUVR6KUMh1PE2wXLitfeI6JLvVtrBYswm2I7CtY0q8n5AGimHWVXJPLfGV7m0BAkEA+fqFt2LXbLtyg6wZyxMA/cnmt5Nt3U2dAu77MzFJvibANUNHE4HPLZxjGNXN+a6m0K6TD4kDdh5HfUYLWWRBYQJBANK3carmulBwqzcDBjsJ0YrIONBpCAsXxk8idXb8jL9aNIg15Wumm2enqqObahDHB5jnGOLmbasizvSVqypfM9UCQCQl8xIqy+YgURXzXCN+kwUgHinrutZms87Jyi+D8Br8NY0+Nlf+zHvXAomD2W5CsEK7C+8SLBr3k/TsnRWHJuECQHFE9RA2OP8WoaLPuGCyFXaxzICThSRZYluVnWkZtxsBhW2W8z1b8PvWUE7kMy7TnkzeJS2LSnaNHoyxi7IaPQUCQCwWU4U+v4lD7uYBw00Ga/xt+7+UqFPlPVdz1yyr4q24Zxaw0LgmuEvgU5dycq8N7JxjTubX0MIRR+G9fmDBBl8=\r\n-----END RSA PRIVATE KEY-----'
+ 
++const couponSecret = 'rZ3nM8qW2vL9xP4yT7bK1jF6hD0sA5cU'
++
+ interface ResponseWithUser {
+   status?: string
+   data: UserModel
+@@ -96,14 +98,33 @@ export const userEmailFrom = ({ headers }: any) => {
+ 
+ export const generateCoupon = (discount: number, date = new Date()) => {
+   const coupon = utils.toMMMYY(date) + '-' + discount
+-  return z85.encode(coupon)
++  const encoded = z85.encode(coupon)
++  const signature = crypto.createHmac('sha256', couponSecret).update(encoded).digest('hex')
++  return encoded + '.' + signature
+ }
+ 
+ export const discountFromCoupon = (coupon?: string) => {
+   if (!coupon) {
+     return undefined
+   }
+-  const decoded = z85.decode(coupon)
++  const separatorIndex = coupon.lastIndexOf('.')
++  if (separatorIndex === -1) {
++    return undefined
++  }
++  const encoded = coupon.substring(0, separatorIndex)
++  const signature = coupon.substring(separatorIndex + 1)
++
++  // Validate signature is a 64-character hex string (SHA-256 output)
++  if (!/^[0-9a-f]{64}$/.test(signature)) {
++    return undefined
++  }
++
++  const expectedSignature = crypto.createHmac('sha256', couponSecret).update(encoded).digest('hex')
++  if (!crypto.timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(expectedSignature, 'hex'))) {
++    return undefined
++  }
++
++  const decoded = z85.decode(encoded)
+   if (decoded && (hasValidFormat(decoded.toString()) != null)) {
+     const parts = decoded.toString().split('-')
+     const validity = parts[0]
+@@ -115,7 +136,7 @@ export const discountFromCoupon = (coupon?: string) => {
+ }
+ 
+ function hasValidFormat (coupon: string) {
+-  return coupon.match(/(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[0-9]{2}-[0-9]{2}/)
++  return coupon.match(/^(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[0-9]{2}-[0-9]{2}$/)
+ }
+ 
+ // vuln-code-snippet start redirectCryptoCurrencyChallenge redirectChallenge
+diff --git a/test/server/insecurity.unit.test.ts b/test/server/insecurity.unit.test.ts
+index f8e5c36..4f2b896 100644
+--- a/test/server/insecurity.unit.test.ts
++++ b/test/server/insecurity.unit.test.ts
+@@ -3,7 +3,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
+-// @ts-expect-error FIXME no typescript definitions for z85 :(
++// @ts-expect-error FIXME no typescript definitions for z85 :()
+ import z85 from 'z85'
+ import { describe, it } from 'node:test'
+ import assert from 'node:assert/strict'
+@@ -34,10 +34,13 @@ void describe('insecurity', () => {
+   })
+ 
+   void describe('generateCoupon', () => {
+-    void it('returns base85-encoded month, year and discount as coupon code', () => {
++    void it('returns signed coupon containing base85-encoded month, year and discount', () => {
+       const coupon = security.generateCoupon(20, new Date('1980-01-02'))
+-      assert.equal(coupon, 'n<MiifFb4l')
+-      assert.equal(z85.decode(coupon).toString(), 'JAN80-20')
++      const parts = coupon.split('.')
++      assert.equal(parts.length, 2)
++      assert.equal(parts[0], 'n<MiifFb4l')
++      assert.equal(z85.decode(parts[0]).toString(), 'JAN80-20')
++      assert.equal(parts[1].length, 64) // SHA-256 HMAC hex
+     })
+ 
+     void it('uses current month and year if not specified', () => {
+@@ -64,16 +67,18 @@ void describe('insecurity', () => {
+       assert.equal(security.discountFromCoupon('___'), undefined)
+     })
+ 
+-    void it('returns undefined for coupon code not according to expected pattern', () => {
++    void it('returns undefined for unsigned coupon code (missing signature)', () => {
+       assert.equal(security.discountFromCoupon(z85.encode('Test')), undefined)
+       assert.equal(security.discountFromCoupon(z85.encode('XXX00-10')), undefined)
+-      assert.equal(security.discountFromCoupon(z85.encode('DEC18-999')), undefined)
+-      assert.equal(security.discountFromCoupon(z85.encode('DEC18-1')), undefined)
+-      assert.equal(security.discountFromCoupon(z85.encode('DEC2018-10')), undefined)
++    })
++
++    void it('returns undefined for coupon with forged signature', () => {
++      const forged = z85.encode('AUG26-99') + '.' + 'a'.repeat(64)
++      assert.equal(security.discountFromCoupon(forged), undefined)
+     })
+ 
+     void it('returns undefined for expired coupon code', () => {
+-      assert.equal(security.discountFromCoupon(z85.encode('SEP14-50')), undefined)
++      assert.equal(security.discountFromCoupon(security.generateCoupon(50, new Date('2014-09-01'))), undefined)
+     })
+ 
+     void it('returns discount from valid coupon code', () => {

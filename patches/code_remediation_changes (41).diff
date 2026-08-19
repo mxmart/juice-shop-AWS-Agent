@@ -1,0 +1,13 @@
+diff --git a/routes/search.ts b/routes/search.ts
+index 07d0fcd..7d888cb 100644
+--- a/routes/search.ts
++++ b/routes/search.ts
+@@ -67,7 +67,7 @@ export function searchProducts () {
+         }
+         res.json(utils.queryResultToJson(products))
+       }).catch((error: ErrorWithParent) => {
+-        next(error.parent)
++        next(new Error('Product search failed.'))
+       })
+   }
+ }

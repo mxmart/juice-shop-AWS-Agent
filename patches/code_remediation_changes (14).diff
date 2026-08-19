@@ -1,0 +1,484 @@
+diff --git a/lib/logger.ts b/lib/logger.ts
+index 503f436..fb290c0 100644
+--- a/lib/logger.ts
++++ b/lib/logger.ts
+@@ -4,10 +4,21 @@
+  */
+ 
+ import * as winston from 'winston'
++import * as path from 'path'
+ 
+ export default winston.createLogger({
+   transports: [
+-    new winston.transports.Console({ level: process.env.NODE_ENV === 'test' ? 'error' : 'info' })
++    new winston.transports.Console({ level: process.env.NODE_ENV === 'test' ? 'error' : 'info' }),
++    new winston.transports.File({
++      filename: path.resolve('logs/application.log'),
++      level: 'info',
++      maxsize: 10 * 1024 * 1024, // 10MB per file
++      maxFiles: 30, // 30 days retention
++      tailable: true
++    })
+   ],
+-  format: winston.format.simple()
++  format: winston.format.combine(
++    winston.format.timestamp({ format: 'YYYY-MM-DDTHH:mm:ss.SSSZ' }),
++    winston.format.json()
++  )
+ })
+diff --git a/lib/securityAuditLogger.ts b/lib/securityAuditLogger.ts
+new file mode 100644
+index 0000000..1846433
+--- /dev/null
++++ b/lib/securityAuditLogger.ts
+@@ -0,0 +1,81 @@
++/*
++ * Copyright (c) 2014-2026 Bjoern Kimminich & the OWASP Juice Shop contributors.
++ * SPDX-License-Identifier: MIT
++ */
++
++import * as winston from 'winston'
++import * as path from 'path'
++
++export enum SecurityEventType {
++  LOGIN_SUCCESS = 'LOGIN_SUCCESS',
++  LOGIN_FAILURE = 'LOGIN_FAILURE',
++  LOGIN_TOTP_REQUIRED = 'LOGIN_TOTP_REQUIRED',
++  PASSWORD_CHANGE_SUCCESS = 'PASSWORD_CHANGE_SUCCESS',
++  PASSWORD_CHANGE_FAILURE = 'PASSWORD_CHANGE_FAILURE',
++  PASSWORD_RESET_SUCCESS = 'PASSWORD_RESET_SUCCESS',
++  PASSWORD_RESET_FAILURE = 'PASSWORD_RESET_FAILURE',
++  WALLET_BALANCE_QUERY = 'WALLET_BALANCE_QUERY',
++  WALLET_CREDIT_SUCCESS = 'WALLET_CREDIT_SUCCESS',
++  WALLET_CREDIT_FAILURE = 'WALLET_CREDIT_FAILURE',
++  DATA_EXPORT = 'DATA_EXPORT',
++  FILE_UPLOAD = 'FILE_UPLOAD',
++  UNAUTHORIZED_ACCESS_ATTEMPT = 'UNAUTHORIZED_ACCESS_ATTEMPT'
++}
++
++interface SecurityAuditEvent {
++  timestamp: string
++  eventType: SecurityEventType
++  userId?: number | string
++  email?: string
++  sourceIp?: string
++  userAgent?: string
++  details?: string
++  outcome: 'success' | 'failure' | 'info'
++}
++
++const securityAuditLogger = winston.createLogger({
++  level: 'info',
++  format: winston.format.combine(
++    winston.format.timestamp({ format: 'YYYY-MM-DDTHH:mm:ss.SSSZ' }),
++    winston.format.json()
++  ),
++  defaultMeta: { service: 'juice-shop', logType: 'security-audit' },
++  transports: [
++    new winston.transports.File({
++      filename: path.resolve('logs/security-audit.log'),
++      maxsize: 10 * 1024 * 1024, // 10MB per file
++      maxFiles: 30, // 30 days retention
++      tailable: true
++    })
++  ]
++})
++
++// Also log to console in non-test environments for operational visibility
++if (process.env.NODE_ENV !== 'test') {
++  securityAuditLogger.add(new winston.transports.Console({
++    format: winston.format.combine(
++      winston.format.timestamp({ format: 'YYYY-MM-DDTHH:mm:ss.SSSZ' }),
++      winston.format.json()
++    )
++  }))
++}
++
++export function logSecurityEvent (event: SecurityAuditEvent): void {
++  const logEntry = {
++    ...event,
++    timestamp: event.timestamp || new Date().toISOString()
++  }
++
++  switch (event.outcome) {
++    case 'failure':
++      securityAuditLogger.warn(logEntry)
++      break
++    case 'success':
++    case 'info':
++    default:
++      securityAuditLogger.info(logEntry)
++      break
++  }
++}
++
++export default securityAuditLogger
+diff --git a/routes/changePassword.ts b/routes/changePassword.ts
+index bef4d8e..2e9ed74 100644
+--- a/routes/changePassword.ts
++++ b/routes/changePassword.ts
+@@ -8,6 +8,7 @@ import * as challengeUtils from '../lib/challengeUtils'
+ import { challenges } from '../data/datacache'
+ import { UserModel } from '../models/user'
+ import * as security from '../lib/insecurity'
++import { logSecurityEvent, SecurityEventType } from '../lib/securityAuditLogger'
+ 
+ export function changePassword () {
+   return async ({ query, headers, connection }: Request, res: Response, next: NextFunction) => {
+@@ -26,17 +27,40 @@ export function changePassword () {
+ 
+     const token = headers.authorization ? headers.authorization.substr('Bearer='.length) : null
+     if (token === null) {
++      logSecurityEvent({
++        timestamp: new Date().toISOString(),
++        eventType: SecurityEventType.PASSWORD_CHANGE_FAILURE,
++        sourceIp: connection.remoteAddress,
++        details: 'Missing authorization token',
++        outcome: 'failure'
++      })
+       next(new Error('Blocked illegal activity by ' + connection.remoteAddress))
+       return
+     }
+ 
+     const loggedInUser = security.authenticatedUsers.get(token)
+     if (!loggedInUser) {
++      logSecurityEvent({
++        timestamp: new Date().toISOString(),
++        eventType: SecurityEventType.PASSWORD_CHANGE_FAILURE,
++        sourceIp: connection.remoteAddress,
++        details: 'Invalid authorization token',
++        outcome: 'failure'
++      })
+       next(new Error('Blocked illegal activity by ' + connection.remoteAddress))
+       return
+     }
+ 
+     if (currentPassword && security.hash(currentPassword) !== loggedInUser.data.password) {
++      logSecurityEvent({
++        timestamp: new Date().toISOString(),
++        eventType: SecurityEventType.PASSWORD_CHANGE_FAILURE,
++        userId: loggedInUser.data.id,
++        email: loggedInUser.data.email,
++        sourceIp: connection.remoteAddress,
++        details: 'Current password incorrect',
++        outcome: 'failure'
++      })
+       res.status(401).send(res.__('Current password is not correct.'))
+       return
+     }
+@@ -53,6 +77,14 @@ export function changePassword () {
+         challenges.changePasswordBenderChallenge,
+         () => user.id === 3 && !currentPassword && user.password === security.hash('slurmCl4ssic')
+       )
++      logSecurityEvent({
++        timestamp: new Date().toISOString(),
++        eventType: SecurityEventType.PASSWORD_CHANGE_SUCCESS,
++        userId: loggedInUser.data.id,
++        email: loggedInUser.data.email,
++        sourceIp: connection.remoteAddress,
++        outcome: 'success'
++      })
+       res.json({ user })
+     } catch (error) {
+       next(error)
+diff --git a/routes/dataExport.ts b/routes/dataExport.ts
+index ee3b4af..8a60426 100644
+--- a/routes/dataExport.ts
++++ b/routes/dataExport.ts
+@@ -11,6 +11,7 @@ import { MemoryModel } from '../models/memory'
+ import { challenges } from '../data/datacache'
+ import * as security from '../lib/insecurity'
+ import * as db from '../data/mongodb'
++import { logSecurityEvent, SecurityEventType } from '../lib/securityAuditLogger'
+ 
+ export function dataExport () {
+   return async (req: Request, res: Response, next: NextFunction) => {
+@@ -105,8 +106,25 @@ export function dataExport () {
+         for (const order of userData.orders) {
+           challengeUtils.solveIf(challenges.dataExportChallenge, () => { return order.orderId.split('-')[0] !== emailHash })
+         }
++        logSecurityEvent({
++          timestamp: new Date().toISOString(),
++          eventType: SecurityEventType.DATA_EXPORT,
++          userId: loggedInUser.data.id,
++          email,
++          sourceIp: req.ip ?? req.socket.remoteAddress,
++          userAgent: req.get('User-Agent'),
++          outcome: 'success'
++        })
+         res.status(200).send({ userData: JSON.stringify(userData, null, 2), confirmation: 'Your data export will open in a new Browser window.' })
+       } else {
++        logSecurityEvent({
++          timestamp: new Date().toISOString(),
++          eventType: SecurityEventType.UNAUTHORIZED_ACCESS_ATTEMPT,
++          sourceIp: req.ip ?? req.socket.remoteAddress,
++          userAgent: req.get('User-Agent'),
++          details: 'Unauthorized data export attempt',
++          outcome: 'failure'
++        })
+         next(new Error('Blocked illegal activity by ' + req.socket.remoteAddress))
+       }
+     } catch (error) {
+diff --git a/routes/fileUpload.ts b/routes/fileUpload.ts
+index 0d22fde..7582fb4 100644
+--- a/routes/fileUpload.ts
++++ b/routes/fileUpload.ts
+@@ -15,6 +15,7 @@ import * as challengeUtils from '../lib/challengeUtils'
+ import { challenges } from '../data/datacache'
+ import * as utils from '../lib/utils'
+ import { parseXmlString } from '../lib/xml'
++import { logSecurityEvent, SecurityEventType } from '../lib/securityAuditLogger'
+ 
+ function ensureFileIsPassed ({ file }: Request, res: Response, next: NextFunction) {
+   if (file != null) {
+@@ -36,11 +37,20 @@ async function extractZipBuffer (buffer: Buffer) {
+   }
+ }
+ 
+-async function handleZipFileUpload ({ file }: Request, res: Response, next: NextFunction) {
++async function handleZipFileUpload (req: Request, res: Response, next: NextFunction) {
++  const { file } = req
+   if (!utils.endsWith(file?.originalname.toLowerCase(), '.zip')) {
+     next()
+     return
+   }
++  logSecurityEvent({
++    timestamp: new Date().toISOString(),
++    eventType: SecurityEventType.FILE_UPLOAD,
++    sourceIp: req.ip ?? req.socket.remoteAddress,
++    userAgent: req.get('User-Agent'),
++    details: `ZIP file uploaded: ${file?.originalname} (${file?.size} bytes)`,
++    outcome: 'info'
++  })
+   if (((file?.buffer) != null) && utils.isChallengeEnabled(challenges.fileWriteChallenge)) {
+     try {
+       await extractZipBuffer(file.buffer)
+@@ -67,8 +77,17 @@ function checkFileType ({ file }: Request, res: Response, next: NextFunction) {
+   next()
+ }
+ 
+-async function handleXmlUpload ({ file }: Request, res: Response, next: NextFunction) {
++async function handleXmlUpload (req: Request, res: Response, next: NextFunction) {
++  const { file } = req
+   if (utils.endsWith(file?.originalname.toLowerCase(), '.xml')) {
++    logSecurityEvent({
++      timestamp: new Date().toISOString(),
++      eventType: SecurityEventType.FILE_UPLOAD,
++      sourceIp: req.ip ?? req.socket.remoteAddress,
++      userAgent: req.get('User-Agent'),
++      details: `XML file uploaded: ${file?.originalname} (${file?.size} bytes)`,
++      outcome: 'info'
++    })
+     challengeUtils.solveIf(challenges.deprecatedInterfaceChallenge, () => { return true })
+     if (((file?.buffer) != null) && utils.isChallengeEnabled(challenges.deprecatedInterfaceChallenge)) { // XXE attacks in Docker/Heroku containers regularly cause "segfault" crashes
+       const data = file.buffer.toString()
+@@ -98,8 +117,17 @@ async function handleXmlUpload ({ file }: Request, res: Response, next: NextFunc
+   next()
+ }
+ 
+-function handleYamlUpload ({ file }: Request, res: Response, next: NextFunction) {
++function handleYamlUpload (req: Request, res: Response, next: NextFunction) {
++  const { file } = req
+   if (utils.endsWith(file?.originalname.toLowerCase(), '.yml') || utils.endsWith(file?.originalname.toLowerCase(), '.yaml')) {
++    logSecurityEvent({
++      timestamp: new Date().toISOString(),
++      eventType: SecurityEventType.FILE_UPLOAD,
++      sourceIp: req.ip ?? req.socket.remoteAddress,
++      userAgent: req.get('User-Agent'),
++      details: `YAML file uploaded: ${file?.originalname} (${file?.size} bytes)`,
++      outcome: 'info'
++    })
+     challengeUtils.solveIf(challenges.deprecatedInterfaceChallenge, () => { return true })
+     if (((file?.buffer) != null) && utils.isChallengeEnabled(challenges.deprecatedInterfaceChallenge)) {
+       const data = file.buffer.toString()
+diff --git a/routes/login.ts b/routes/login.ts
+index fb9fce3..a4b271a 100644
+--- a/routes/login.ts
++++ b/routes/login.ts
+@@ -13,16 +13,26 @@ import { UserModel } from '../models/user'
+ import * as models from '../models/index'
+ import { type User } from '../data/types'
+ import * as utils from '../lib/utils'
++import { logSecurityEvent, SecurityEventType } from '../lib/securityAuditLogger'
+ 
+ // vuln-code-snippet start loginAdminChallenge loginBenderChallenge loginJimChallenge
+ export function login () {
+-  function afterLogin (user: User, res: Response, next: NextFunction) {
++  function afterLogin (user: User, res: Response, next: NextFunction, req: Request) {
+     verifyPostLoginChallenges(user) // vuln-code-snippet hide-line
+     BasketModel.findOrCreate({ where: { UserId: user.id } })
+       .then(([basket]: [BasketModel, boolean]) => {
+         const authenticatedUser = { data: user, bid: basket.id } // keep track of original basket
+         const token = security.authorize(authenticatedUser)
+         security.authenticatedUsers.put(token, authenticatedUser)
++        logSecurityEvent({
++          timestamp: new Date().toISOString(),
++          eventType: SecurityEventType.LOGIN_SUCCESS,
++          userId: user.id,
++          email: user.email,
++          sourceIp: req.ip ?? req.socket.remoteAddress,
++          userAgent: req.get('User-Agent'),
++          outcome: 'success'
++        })
+         res.json({ authentication: { token, bid: basket.id, umail: user.email } })
+       }).catch((error: Error) => {
+         next(error)
+@@ -35,6 +45,15 @@ export function login () {
+       .then((authenticatedUser) => { // vuln-code-snippet neutral-line loginAdminChallenge loginBenderChallenge loginJimChallenge
+         const user = utils.queryResultToJson(authenticatedUser)
+         if (user.data?.id && user.data.totpSecret !== '') {
++          logSecurityEvent({
++            timestamp: new Date().toISOString(),
++            eventType: SecurityEventType.LOGIN_TOTP_REQUIRED,
++            userId: user.data.id,
++            email: user.data.email,
++            sourceIp: req.ip ?? req.socket.remoteAddress,
++            userAgent: req.get('User-Agent'),
++            outcome: 'info'
++          })
+           res.status(401).json({
+             status: 'totp_token_required',
+             data: {
+@@ -45,8 +64,17 @@ export function login () {
+             }
+           })
+         } else if (user.data?.id) {
+-          afterLogin(user.data, res, next)
++          afterLogin(user.data, res, next, req)
+         } else {
++          logSecurityEvent({
++            timestamp: new Date().toISOString(),
++            eventType: SecurityEventType.LOGIN_FAILURE,
++            email: req.body.email,
++            sourceIp: req.ip ?? req.socket.remoteAddress,
++            userAgent: req.get('User-Agent'),
++            details: 'Invalid email or password',
++            outcome: 'failure'
++          })
+           res.status(401).send(res.__('Invalid email or password.'))
+         }
+       }).catch((error: Error) => {
+diff --git a/routes/resetPassword.ts b/routes/resetPassword.ts
+index b5601da..f595fc5 100644
+--- a/routes/resetPassword.ts
++++ b/routes/resetPassword.ts
+@@ -12,6 +12,7 @@ import * as challengeUtils from '../lib/challengeUtils'
+ import { challenges, users } from '../data/datacache'
+ import * as security from '../lib/insecurity'
+ import { UserModel } from '../models/user'
++import { logSecurityEvent, SecurityEventType } from '../lib/securityAuditLogger'
+ 
+ export function resetPassword () {
+   return async ({ body, connection }: Request, res: Response, next: NextFunction) => {
+@@ -20,6 +21,13 @@ export function resetPassword () {
+     const newPassword = body.new
+     const repeatPassword = body.repeat
+     if (!email || !answer) {
++      logSecurityEvent({
++        timestamp: new Date().toISOString(),
++        eventType: SecurityEventType.PASSWORD_RESET_FAILURE,
++        sourceIp: connection.remoteAddress,
++        details: 'Missing email or security answer',
++        outcome: 'failure'
++      })
+       next(new Error('Blocked illegal activity by ' + connection.remoteAddress))
+       return
+     }
+@@ -43,9 +51,25 @@ export function resetPassword () {
+         if (user) {
+           const updatedUser = await user.update({ password: newPassword })
+           verifySecurityAnswerChallenges(updatedUser, answer)
++          logSecurityEvent({
++            timestamp: new Date().toISOString(),
++            eventType: SecurityEventType.PASSWORD_RESET_SUCCESS,
++            userId: user.id,
++            email,
++            sourceIp: connection.remoteAddress,
++            outcome: 'success'
++          })
+           res.json({ user: updatedUser })
+         }
+       } else {
++        logSecurityEvent({
++          timestamp: new Date().toISOString(),
++          eventType: SecurityEventType.PASSWORD_RESET_FAILURE,
++          email,
++          sourceIp: connection.remoteAddress,
++          details: 'Wrong answer to security question',
++          outcome: 'failure'
++        })
+         res.status(401).send(res.__('Wrong answer to security question.'))
+       }
+     } catch (error) {
+diff --git a/routes/wallet.ts b/routes/wallet.ts
+index 15629bb..d08ad55 100644
+--- a/routes/wallet.ts
++++ b/routes/wallet.ts
+@@ -6,11 +6,19 @@
+ import { type Request, type Response, type NextFunction } from 'express'
+ import { WalletModel } from '../models/wallet'
+ import { CardModel } from '../models/card'
++import { logSecurityEvent, SecurityEventType } from '../lib/securityAuditLogger'
+ 
+ export function getWalletBalance () {
+   return async (req: Request, res: Response, next: NextFunction) => {
+     const wallet = await WalletModel.findOne({ where: { UserId: req.body.UserId } })
+     if (wallet != null) {
++      logSecurityEvent({
++        timestamp: new Date().toISOString(),
++        eventType: SecurityEventType.WALLET_BALANCE_QUERY,
++        userId: req.body.UserId,
++        sourceIp: req.ip ?? req.socket.remoteAddress,
++        outcome: 'success'
++      })
+       res.status(200).json({ status: 'success', data: wallet.balance })
+     } else {
+       res.status(404).json({ status: 'error' })
+@@ -25,11 +33,35 @@ export function addWalletBalance () {
+     if (card != null) {
+       try {
+         await WalletModel.increment({ balance: req.body.balance }, { where: { UserId: req.body.UserId } })
++        logSecurityEvent({
++          timestamp: new Date().toISOString(),
++          eventType: SecurityEventType.WALLET_CREDIT_SUCCESS,
++          userId: req.body.UserId,
++          sourceIp: req.ip ?? req.socket.remoteAddress,
++          details: `Amount credited: ${req.body.balance}`,
++          outcome: 'success'
++        })
+         res.status(200).json({ status: 'success', data: req.body.balance })
+       } catch {
++        logSecurityEvent({
++          timestamp: new Date().toISOString(),
++          eventType: SecurityEventType.WALLET_CREDIT_FAILURE,
++          userId: req.body.UserId,
++          sourceIp: req.ip ?? req.socket.remoteAddress,
++          details: 'Wallet increment failed',
++          outcome: 'failure'
++        })
+         res.status(404).json({ status: 'error' })
+       }
+     } else {
++      logSecurityEvent({
++        timestamp: new Date().toISOString(),
++        eventType: SecurityEventType.WALLET_CREDIT_FAILURE,
++        userId: req.body.UserId,
++        sourceIp: req.ip ?? req.socket.remoteAddress,
++        details: 'Payment not accepted - invalid card',
++        outcome: 'failure'
++      })
+       res.status(402).json({ status: 'error', message: 'Payment not accepted.' })
+     }
+   }
+diff --git a/server.ts b/server.ts
+index 62e21d1..0734712 100644
+--- a/server.ts
++++ b/server.ts
+@@ -333,7 +333,7 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
+     audit_file: 'logs/audit.json',
+     frequency: 'daily',
+     verbose: false,
+-    max_logs: '2d'
++    max_logs: '30d'
+   })
+   app.use(morgan('combined', { stream: accessLogStream }))

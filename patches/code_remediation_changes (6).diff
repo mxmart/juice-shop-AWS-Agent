@@ -1,0 +1,283 @@
+diff --git a/routes/captcha.ts b/routes/captcha.ts
+index d874df7..987a690 100644
+--- a/routes/captcha.ts
++++ b/routes/captcha.ts
+@@ -28,7 +28,7 @@ export function captchas () {
+     }
+     const captchaInstance = CaptchaModel.build(captcha)
+     await captchaInstance.save()
+-    res.json(captcha)
++    res.json({ captchaId, captcha: expression })
+   }
+ }
+ 
+diff --git a/routes/imageCaptcha.ts b/routes/imageCaptcha.ts
+index d3bb05c..a6bab7a 100644
+--- a/routes/imageCaptcha.ts
++++ b/routes/imageCaptcha.ts
+@@ -28,7 +28,7 @@ export function imageCaptchas () {
+       }
+       const imageCaptchaInstance = ImageCaptchaModel.build(imageCaptcha)
+       await imageCaptchaInstance.save()
+-      res.json(imageCaptcha)
++      res.json({ image: captcha.data })
+     } catch (error) {
+       res.status(400).send(res.__('Unable to create CAPTCHA. Please try again.'))
+     }
+diff --git a/test/api/data-export.test.ts b/test/api/data-export.test.ts
+index 605e169..3247a42 100644
+--- a/test/api/data-export.test.ts
++++ b/test/api/data-export.test.ts
+@@ -12,6 +12,7 @@ import path from 'node:path'
+ import { createTestApp } from './helpers/setup'
+ import { login } from './helpers/auth'
+ import { MemoryModel } from '../../models/memory'
++import { ImageCaptchaModel } from '../../models/imageCaptcha'
+ import * as db from '../../data/mongodb'
+ 
+ let app: Express
+@@ -21,6 +22,11 @@ before(async () => {
+   app = result.app
+ }, { timeout: 60000 })
+ 
++async function getLatestImageCaptchaAnswer (): Promise<string> {
++  const captcha = await ImageCaptchaModel.findOne({ order: [['createdAt', 'DESC']] })
++  return captcha!.answer
++}
++
+ void describe('/rest/user/data-export', () => {
+   void it('Export data without authentication is rejected', async () => {
+     const res = await request(app)
+@@ -117,10 +123,12 @@ void describe('/rest/user/data-export', () => {
+     assert.equal(captchaRes.status, 200)
+     assert.ok(captchaRes.headers['content-type']?.includes('application/json'))
+ 
++    const answer = await getLatestImageCaptchaAnswer()
++
+     const res = await request(app)
+       .post('/rest/user/data-export')
+       .set(authHeader)
+-      .send({ answer: captchaRes.body.answer, format: 1 })
++      .send({ answer, format: 1 })
+ 
+     assert.equal(res.status, 200)
+     assert.ok(res.headers['content-type']?.includes('application/json'))
+@@ -227,10 +235,12 @@ void describe('/rest/user/data-export', () => {
+     assert.equal(captchaRes.status, 200)
+     assert.ok(captchaRes.headers['content-type']?.includes('application/json'))
+ 
++    const answer = await getLatestImageCaptchaAnswer()
++
+     const res = await request(app)
+       .post('/rest/user/data-export')
+       .set(authHeader)
+-      .send({ answer: captchaRes.body.answer, format: 1 })
++      .send({ answer, format: 1 })
+ 
+     assert.equal(res.status, 200)
+     assert.ok(res.headers['content-type']?.includes('application/json'))
+@@ -258,10 +268,12 @@ void describe('/rest/user/data-export', () => {
+     assert.equal(captchaRes.status, 200)
+     assert.ok(captchaRes.headers['content-type']?.includes('application/json'))
+ 
++    const answer = await getLatestImageCaptchaAnswer()
++
+     const res = await request(app)
+       .post('/rest/user/data-export')
+       .set(authHeader)
+-      .send({ answer: captchaRes.body.answer, format: 1 })
++      .send({ answer, format: 1 })
+ 
+     assert.equal(res.status, 200)
+     assert.ok(res.headers['content-type']?.includes('application/json'))
+@@ -300,10 +312,12 @@ void describe('/rest/user/data-export', () => {
+     assert.equal(captchaRes.status, 200)
+     assert.ok(captchaRes.headers['content-type']?.includes('application/json'))
+ 
++    const answer = await getLatestImageCaptchaAnswer()
++
+     const res = await request(app)
+       .post('/rest/user/data-export')
+       .set(authHeader)
+-      .send({ answer: captchaRes.body.answer, format: 1 })
++      .send({ answer, format: 1 })
+ 
+     assert.equal(res.status, 200)
+     assert.ok(res.headers['content-type']?.includes('application/json'))
+diff --git a/test/api/feedback.test.ts b/test/api/feedback.test.ts
+index 9e3dcae..811af6d 100644
+--- a/test/api/feedback.test.ts
++++ b/test/api/feedback.test.ts
+@@ -17,6 +17,10 @@ let app: Express
+ const authHeader = { Authorization: 'Bearer ' + security.authorize(), 'content-type': 'application/json' }
+ const jsonHeader = { 'content-type': 'application/json' }
+ 
++function solveCaptcha (expression: string): string {
++  return eval(expression).toString() // eslint-disable-line no-eval
++}
++
+ before(async () => {
+   const result = await createTestApp()
+   app = result.app
+@@ -42,7 +46,7 @@ void describe('/api/Feedbacks', () => {
+         comment: 'I am a harm<script>steal-cookie</script><img src="csrf-attack"/><iframe src="evil-content"></iframe>less comment.',
+         rating: 1,
+         captchaId: captchaRes.body.captchaId,
+-        captcha: captchaRes.body.answer
++        captcha: solveCaptcha(captchaRes.body.captcha)
+       })
+     assert.equal(res.status, 201)
+     assert.equal(res.body.data.comment, 'I am a harmless comment.')
+@@ -62,7 +66,7 @@ void describe('/api/Feedbacks', () => {
+           comment: 'The sanitize-html module up to at least version 1.4.2 has this issue: <<script>Foo</script>iframe src="javascript:alert(`xss`)">',
+           rating: 1,
+           captchaId: captchaRes.body.captchaId,
+-          captcha: captchaRes.body.answer
++          captcha: solveCaptcha(captchaRes.body.captcha)
+         })
+       assert.equal(res.status, 201)
+       assert.equal(res.body.data.comment, 'The sanitize-html module up to at least version 1.4.2 has this issue: <iframe src="javascript:alert(`xss`)">')
+@@ -83,7 +87,7 @@ void describe('/api/Feedbacks', () => {
+         rating: 1,
+         UserId: 3,
+         captchaId: captchaRes.body.captchaId,
+-        captcha: captchaRes.body.answer
++        captcha: solveCaptcha(captchaRes.body.captcha)
+       })
+     assert.equal(res.status, 201)
+     assert.ok(res.headers['content-type']?.includes('application/json'))
+@@ -104,7 +108,7 @@ void describe('/api/Feedbacks', () => {
+         rating: 0,
+         UserId: 4711,
+         captchaId: captchaRes.body.captchaId,
+-        captcha: captchaRes.body.answer
++        captcha: solveCaptcha(captchaRes.body.captcha)
+       })
+     assert.equal(res.status, 500)
+     assert.ok(res.headers['content-type']?.includes('application/json'))
+@@ -130,7 +134,7 @@ void describe('/api/Feedbacks', () => {
+         rating: 5,
+         UserId: 4,
+         captchaId: captchaRes.body.captchaId,
+-        captcha: captchaRes.body.answer
++        captcha: solveCaptcha(captchaRes.body.captcha)
+       })
+     assert.equal(res.status, 201)
+     assert.ok(res.headers['content-type']?.includes('application/json'))
+@@ -156,7 +160,7 @@ void describe('/api/Feedbacks', () => {
+         rating: 5,
+         UserId: 3,
+         captchaId: captchaRes.body.captchaId,
+-        captcha: captchaRes.body.answer
++        captcha: solveCaptcha(captchaRes.body.captcha)
+       })
+     assert.equal(res.status, 201)
+     assert.ok(res.headers['content-type']?.includes('application/json'))
+@@ -175,7 +179,7 @@ void describe('/api/Feedbacks', () => {
+       .send({
+         rating: 1,
+         captchaId: captchaRes.body.captchaId,
+-        captcha: captchaRes.body.answer
++        captcha: solveCaptcha(captchaRes.body.captcha)
+       })
+     assert.equal(res.status, 201)
+     assert.ok(res.headers['content-type']?.includes('application/json'))
+@@ -194,7 +198,7 @@ void describe('/api/Feedbacks', () => {
+       .set(jsonHeader)
+       .send({
+         captchaId: captchaRes.body.captchaId,
+-        captcha: captchaRes.body.answer
++        captcha: solveCaptcha(captchaRes.body.captcha)
+       })
+     assert.equal(res.status, 400)
+     assert.ok(res.headers['content-type']?.includes('application/json'))
+@@ -214,7 +218,7 @@ void describe('/api/Feedbacks', () => {
+       .send({
+         rating: 1,
+         captchaId: captchaRes.body.captchaId,
+-        captcha: (captchaRes.body.answer + 1)
++        captcha: (parseInt(solveCaptcha(captchaRes.body.captcha)) + 1).toString()
+       })
+     assert.equal(res.status, 401)
+   })
+@@ -235,6 +239,16 @@ void describe('/api/Feedbacks', () => {
+       })
+     assert.equal(res.status, 401)
+   })
++
++  void it('GET captcha response does not include the answer', async () => {
++    const captchaRes = await request(app)
++      .get('/rest/captcha')
++    assert.equal(captchaRes.status, 200)
++    assert.ok(captchaRes.headers['content-type']?.includes('application/json'))
++    assert.equal(captchaRes.body.answer, undefined)
++    assert.ok(captchaRes.body.captchaId !== undefined)
++    assert.ok(captchaRes.body.captcha !== undefined)
++  })
+ })
+ 
+ void describe('/api/Feedbacks/:id', () => {
+@@ -291,7 +305,7 @@ void describe('/api/Feedbacks/:id', () => {
+         comment: 'I will be gone soon!',
+         rating: 1,
+         captchaId: captchaRes.body.captchaId,
+-        captcha: captchaRes.body.answer
++        captcha: solveCaptcha(captchaRes.body.captcha)
+       })
+     assert.equal(createRes.status, 201)
+     assert.equal(typeof createRes.body.data.id, 'number')
+diff --git a/test/cypress/e2e/contact.spec.ts b/test/cypress/e2e/contact.spec.ts
+index a9b46f9..725a7d1 100644
+--- a/test/cypress/e2e/contact.spec.ts
++++ b/test/cypress/e2e/contact.spec.ts
+@@ -153,8 +153,10 @@ describe('/#/contact', () => {
+ 
+         async function sendPostRequest (captcha: {
+           captchaId: number
+-          answer: string
++          captcha: string
+         }) {
++          // eslint-disable-next-line no-eval
++          const answer = eval(captcha.captcha).toString()
+           const response = await fetch(
+             `${Cypress.config('baseUrl')}/api/Feedbacks`,
+             {
+@@ -165,7 +167,7 @@ describe('/#/contact', () => {
+               },
+               body: JSON.stringify({
+                 captchaId: captcha.captchaId,
+-                captcha: `${captcha.answer}`,
++                captcha: `${answer}`,
+                 comment: 'Comment',
+                 rating: 0
+               })
+@@ -196,13 +198,15 @@ describe('/#/contact', () => {
+           if (response.status === 200) {
+             const responseJson = await response.json()
+ 
+-            await sendPostRequest(responseJson)
++            await sendPostRequest(responseJson, i)
+           }
+ 
+           async function sendPostRequest (captcha: {
+             captchaId: number
+-            answer: string
+-          }) {
++            captcha: string
++          }, index: number) {
++            // eslint-disable-next-line no-eval
++            const answer = eval(captcha.captcha).toString()
+             await fetch(`${Cypress.config('baseUrl')}/api/Feedbacks`, {
+               method: 'POST',
+               cache: 'no-cache',
+@@ -211,8 +215,8 @@ describe('/#/contact', () => {
+               },
+               body: JSON.stringify({
+                 captchaId: captcha.captchaId,
+-                captcha: `${captcha.answer}`,
+-                comment: `Spam #${i}`,
++                captcha: `${answer}`,
++                comment: `Spam #${index}`,
+                 rating: 3
+               })
+             })

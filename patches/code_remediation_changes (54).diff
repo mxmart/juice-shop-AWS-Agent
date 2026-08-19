@@ -1,0 +1,41 @@
+diff --git a/routes/appConfiguration.ts b/routes/appConfiguration.ts
+index 09c327b..78bb2b3 100644
+--- a/routes/appConfiguration.ts
++++ b/routes/appConfiguration.ts
+@@ -12,6 +12,23 @@ export function retrieveAppConfiguration () {
+     if (safeConfig.application?.chatBot) {
+       delete safeConfig.application.chatBot.llmApiUrl
+     }
++    // Remove sensitive security question answers from memories
++    if (Array.isArray(safeConfig.memories)) {
++      safeConfig.memories = safeConfig.memories.map((memory: any) => {
++        const sanitized = { ...memory }
++        delete sanitized.geoStalkingMetaSecurityAnswer
++        delete sanitized.geoStalkingVisualSecurityAnswer
++        delete sanitized.geoStalkingMetaSecurityQuestion
++        delete sanitized.geoStalkingVisualSecurityQuestion
++        return sanitized
++      })
++    }
++    // Remove challenge-sensitive configuration values
++    if (safeConfig.challenges) {
++      delete safeConfig.challenges.xssBonusPayload
++      delete safeConfig.challenges.overwriteUrlForProductTamperingChallenge
++      delete safeConfig.challenges.csafHashValue
++    }
+     res.json({ config: safeConfig })
+   }
+ }
+diff --git a/server.ts b/server.ts
+index 62e21d1..c3035d6 100644
+--- a/server.ts
++++ b/server.ts
+@@ -604,7 +604,7 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
+   app.post('/rest/basket/:id/checkout', placeOrder())
+   app.put('/rest/basket/:id/coupon/:coupon', utils.asyncHandler(applyCoupon()))
+   app.get('/rest/admin/application-version', utils.asyncHandler(retrieveAppVersion()))
+-  app.get('/rest/admin/application-configuration', utils.asyncHandler(retrieveAppConfiguration()))
++  app.get('/rest/admin/application-configuration', security.isAuthorized(), utils.asyncHandler(retrieveAppConfiguration()))
+   app.get('/rest/repeat-notification', utils.asyncHandler(repeatNotification()))
+   app.get('/rest/continue-code', utils.asyncHandler(continueCode()))
+   app.get('/rest/continue-code-findIt', utils.asyncHandler(continueCodeFindIt()))

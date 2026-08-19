@@ -17,10 +17,14 @@ export async function verify (req: Request, res: Response) {
   const { tmpToken, totpToken } = req.body
 
   try {
-    const { userId, type } = security.verify(tmpToken) && security.decode(tmpToken)
+    const { userId, nonce, type } = security.verify(tmpToken) && security.decode(tmpToken)
 
     if (type !== 'password_valid_needs_second_factor_token') {
       throw new Error('Invalid token type')
+    }
+
+    if (!nonce || !security.validateTwoFactorNonce(nonce, userId)) {
+      throw new Error('Invalid or expired 2FA token')
     }
 
     const user = await UserModel.findByPk(userId)

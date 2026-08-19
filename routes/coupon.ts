@@ -8,16 +8,24 @@ import { BasketModel } from '../models/basket'
 import * as security from '../lib/insecurity'
 
 export function applyCoupon () {
-  return async ({ params }: Request, res: Response, next: NextFunction) => {
+  return async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const id = params.id
-      let coupon: string | undefined | null = params.coupon ? decodeURIComponent(params.coupon) : undefined
+      const id = req.params.id
+      const user = security.authenticatedUsers.from(req)
+      const userId = user?.data?.id
+
+      if (!userId) {
+        res.status(401).json({ error: 'Unauthenticated user.' })
+        return
+      }
+
+      let coupon: string | undefined | null = req.params.coupon ? decodeURIComponent(req.params.coupon) : undefined
       const discount = security.discountFromCoupon(coupon)
       coupon = discount ? coupon : null
 
-      const basket = await BasketModel.findByPk(id)
+      const basket = await BasketModel.findOne({ where: { id, UserId: userId } })
       if (!basket) {
-        next(new Error(`Basket with id=${id} does not exist.`))
+        res.status(403).json({ error: 'Unauthorized basket access.' })
         return
       }
 

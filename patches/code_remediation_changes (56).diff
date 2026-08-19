@@ -1,0 +1,93 @@
+diff --git a/lib/insecurity.ts b/lib/insecurity.ts
+index 4a60a90..028aecf 100644
+--- a/lib/insecurity.ts
++++ b/lib/insecurity.ts
+@@ -49,7 +49,7 @@ export const cutOffPoisonNullByte = (str: string) => {
+   return str
+ }
+ 
+-export const isAuthorized = () => expressJwt(({ secret: publicKey }) as any)
++export const isAuthorized = () => expressJwt(({ secret: publicKey, algorithms: ['RS256'] }) as any)
+ export const denyAll = () => expressJwt({ secret: '' + Math.random() } as any)
+ export const authorize = (user = {}) => jwt.sign(user, privateKey, { expiresIn: '6h', algorithm: 'RS256' })
+ export const verify = (token: string) => token ? (jws.verify as ((token: string, secret: string) => boolean))(token, publicKey) : false
+diff --git a/server.ts b/server.ts
+index 62e21d1..e7f2f18 100644
+--- a/server.ts
++++ b/server.ts
+@@ -274,8 +274,8 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
+   app.use('/.well-known', express.static('.well-known'))
+ 
+   /* /encryptionkeys directory browsing */
+-  app.use('/encryptionkeys', serveIndexMiddleware, serveIndex('encryptionkeys', { icons: true, view: 'details' }))
+-  app.use('/encryptionkeys/:file', serveKeyFiles())
++  app.use('/encryptionkeys', security.isAuthorized(), serveIndexMiddleware, serveIndex('encryptionkeys', { icons: true, view: 'details' }))
++  app.use('/encryptionkeys/:file', security.isAuthorized(), serveKeyFiles())
+ 
+   /* /logs directory browsing */ // vuln-code-snippet neutral-line accessLogDisclosureChallenge
+   app.use('/support/logs', serveIndexMiddleware, serveIndex('logs', { icons: true, view: 'details' })) // vuln-code-snippet vuln-line accessLogDisclosureChallenge
+diff --git a/test/api/file-serving.test.ts b/test/api/file-serving.test.ts
+index 477cbff..bec31c2 100644
+--- a/test/api/file-serving.test.ts
++++ b/test/api/file-serving.test.ts
+@@ -11,6 +11,7 @@ import config from 'config'
+ import { createTestApp } from './helpers/setup'
+ import type { Product as ProductConfig } from '../../lib/config.schema'
+ import * as utils from '../../lib/utils'
++import { login } from './helpers/auth'
+ 
+ let app: Express
+ 
+@@ -132,9 +133,23 @@ void describe('/public/images/padding', () => {
+ })
+ 
+ void describe('/encryptionkeys', () => {
+-  void it('GET serves a directory listing', async () => {
++  let authHeader: Record<string, string>
++
++  before(async () => {
++    const { token } = await login(app, { email: 'admin@' + config.get<string>('application.domain'), password: 'admin123' })
++    authHeader = { Authorization: 'Bearer ' + token }
++  })
++
++  void it('GET without authentication returns 401', async () => {
+     const res = await request(app)
+       .get('/encryptionkeys')
++    assert.equal(res.status, 401)
++  })
++
++  void it('GET serves a directory listing when authenticated', async () => {
++    const res = await request(app)
++      .get('/encryptionkeys')
++      .set(authHeader)
+     assert.equal(res.status, 200)
+     assert.ok(res.headers['content-type']?.includes('text/html'))
+     assert.ok(res.text.includes('<title>listing directory /encryptionkeys</title>'))
+@@ -143,18 +158,27 @@ void describe('/encryptionkeys', () => {
+   void it('GET a non-existing file in will return a 404 error', async () => {
+     const res = await request(app)
+       .get('/encryptionkeys/doesnotexist.md')
++      .set(authHeader)
+     assert.equal(res.status, 404)
+   })
+ 
+   void it('GET the Premium Content AES key', async () => {
+     const res = await request(app)
+       .get('/encryptionkeys/premium.key')
++      .set(authHeader)
+     assert.equal(res.status, 200)
+   })
+ 
++  void it('GET a key file without authentication returns 401', async () => {
++    const res = await request(app)
++      .get('/encryptionkeys/premium.key')
++    assert.equal(res.status, 401)
++  })
++
+   void it('GET a key file whose name contains a "/" fails with a 403 error', async () => {
+     const res = await request(app)
+       .get('/encryptionkeys/%2fetc%2fos-release%2500.md')
++      .set(authHeader)
+     assert.equal(res.status, 403)
+     assert.ok(res.text.includes('Error: File names cannot contain forward slashes!'))
+   })

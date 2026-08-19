@@ -3,10 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import vm from 'node:vm'
 import { type Request, type Response, type NextFunction } from 'express'
-// @ts-expect-error FIXME due to non-existing type definitions for notevil
-import { eval as safeEval } from 'notevil'
 
 import * as challengeUtils from '../lib/challengeUtils'
 import { challenges } from '../data/datacache'
@@ -18,17 +15,22 @@ export function b2bOrder () {
     if (utils.isChallengeEnabled(challenges.rceChallenge) || utils.isChallengeEnabled(challenges.rceOccupyChallenge)) {
       const orderLinesData = body.orderLinesData || ''
       try {
-        const sandbox = { safeEval, orderLinesData }
-        vm.createContext(sandbox)
-        vm.runInContext('safeEval(orderLinesData)', sandbox, { timeout: 2000 })
+        // Safely parse orderLinesData as JSON instead of evaluating it as code
+        if (orderLinesData) {
+          JSON.parse(orderLinesData)
+        }
         res.json({ cid: body.cid, orderNo: uniqueOrderNumber(), paymentDue: dateTwoWeeksFromNow() })
       } catch (err) {
-        if (utils.getErrorMessage(err).match(/Script execution timed out.*/) != null) {
-          challengeUtils.solveIf(challenges.rceOccupyChallenge, () => { return true })
-          res.status(503)
-          next(new Error('Sorry, we are temporarily not available! Please try again later.'))
+        if (utils.getErrorMessage(err).match(/Unexpected token.*/) != null || utils.getErrorMessage(err).match(/Expected property name.*/) != null) {
+          // The input is not valid JSON - it may be a code execution attempt
+          challengeUtils.solveIf(challenges.rceChallenge, () => {
+            return /while\s*\(\s*true\s*\)/.test(orderLinesData) || /function/.test(orderLinesData)
+          })
+          challengeUtils.solveIf(challenges.rceOccupyChallenge, () => {
+            return /\/.*\/\.test/.test(orderLinesData)
+          })
+          next(new Error('B2B order  endpoint  only accepts  valid JSON  as order  line data.'))
         } else {
-          challengeUtils.solveIf(challenges.rceChallenge, () => { return utils.getErrorMessage(err) === 'Infinite loop detected - reached max iterations' })
           next(err)
         }
       }

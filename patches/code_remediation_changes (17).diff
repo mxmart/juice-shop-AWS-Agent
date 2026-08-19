@@ -1,0 +1,52 @@
+diff --git a/models/product.ts b/models/product.ts
+index 58d411f..741f78c 100644
+--- a/models/product.ts
++++ b/models/product.ts
+@@ -55,8 +55,18 @@ const ProductModelInit = (sequelize: Sequelize) => {
+           this.setDataValue('description', description)
+         }
+       },
+-      price: DataTypes.DECIMAL,
+-      deluxePrice: DataTypes.DECIMAL,
++      price: {
++        type: DataTypes.DECIMAL,
++        validate: {
++          min: 0
++        }
++      },
++      deluxePrice: {
++        type: DataTypes.DECIMAL,
++        validate: {
++          min: 0
++        }
++      },
+       image: DataTypes.STRING
+     },
+     {
+diff --git a/routes/order.ts b/routes/order.ts
+index 53190ee..d4842b4 100644
+--- a/routes/order.ts
++++ b/routes/order.ts
+@@ -90,6 +90,9 @@ export function placeOrder () {
+               } else {
+                 itemPrice = price
+               }
++              if (itemPrice < 0) {
++                itemPrice = 0
++              }
+               const itemTotal = itemPrice * BasketItem.quantity
+               const itemBonus = Math.round(itemPrice / 10) * BasketItem.quantity
+               const product = {
+diff --git a/server.ts b/server.ts
+index 62e21d1..7f807f9 100644
+--- a/server.ts
++++ b/server.ts
+@@ -367,7 +367,7 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
+     .delete(security.denyAll())
+   /* Products: Only GET is allowed in order to view products */ // vuln-code-snippet neutral-line changeProductChallenge
+   app.post('/api/Products', security.isAuthorized()) // vuln-code-snippet neutral-line changeProductChallenge
+-  // app.put('/api/Products/:id', security.isAuthorized()) // vuln-code-snippet vuln-line changeProductChallenge
++  app.put('/api/Products/:id', security.isAuthorized()) // vuln-code-snippet fix-line changeProductChallenge
+   app.delete('/api/Products/:id', security.denyAll())
+   /* Challenges: GET list of challenges allowed. Everything else forbidden entirely */
+   app.post('/api/Challenges', security.denyAll())

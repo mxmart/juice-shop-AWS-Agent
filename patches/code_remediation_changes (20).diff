@@ -1,0 +1,89 @@
+diff --git a/routes/profileImageUrlUpload.ts b/routes/profileImageUrlUpload.ts
+index 5518408..91884d6 100644
+--- a/routes/profileImageUrlUpload.ts
++++ b/routes/profileImageUrlUpload.ts
+@@ -13,6 +13,27 @@ import { UserModel } from '../models/user'
+ import * as utils from '../lib/utils'
+ import logger from '../lib/logger'
+ 
++/**
++ * Validates that a URL is safe to store as a profile image URL.
++ * Rejects URLs containing characters that could be used for CSP header injection.
++ */
++function isValidImageUrl (url: string): boolean {
++  try {
++    const parsed = new URL(url)
++    // Only allow http and https schemes
++    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
++      return false
++    }
++    // Reject URLs containing semicolons, newlines, or null bytes that could inject CSP directives
++    if (/[;\r\n\0]/.test(url)) {
++      return false
++    }
++    return true
++  } catch {
++    return false
++  }
++}
++
+ export function profileImageUrlUpload () {
+   return async (req: Request, res: Response, next: NextFunction) => {
+     if (req.body.imageUrl !== undefined) {
+@@ -33,7 +54,11 @@ export function profileImageUrlUpload () {
+         } catch (error) {
+           try {
+             const user = await UserModel.findByPk(loggedInUser.data.id)
+-            await user?.update({ profileImage: url })
++            if (isValidImageUrl(url)) {
++              await user?.update({ profileImage: url })
++            } else {
++              logger.warn(`Rejected invalid profile image URL: ${utils.getErrorMessage(error)}`)
++            }
+             logger.warn(`Error retrieving user profile image: ${utils.getErrorMessage(error)}; using image link directly`)
+           } catch (error) {
+             next(error)
+diff --git a/routes/userProfile.ts b/routes/userProfile.ts
+index af2c108..57c23cd 100644
+--- a/routes/userProfile.ts
++++ b/routes/userProfile.ts
+@@ -21,6 +21,29 @@ function favicon () {
+   return utils.extractFilename(config.get('application.favicon'))
+ }
+ 
++/**
++ * Sanitizes a URL for safe inclusion in a CSP img-src directive.
++ * Removes characters that could be used to inject additional CSP directives
++ * (semicolons, newlines, commas) and validates the URL structure.
++ */
++function sanitizeImageUrlForCsp (imageUrl: string | undefined): string {
++  if (!imageUrl) {
++    return ''
++  }
++  // Strip semicolons, newlines, carriage returns, and null bytes which could inject new CSP directives
++  const sanitized = imageUrl.replace(/[;\r\n\0]/g, '')
++  // Only allow URLs that start with a safe scheme or relative path
++  if (sanitized.startsWith('/') || sanitized.startsWith('https://') || sanitized.startsWith('http://')) {
++    return sanitized
++  }
++  // For data: URIs or other schemes, only allow if they look like image data URIs
++  if (sanitized.startsWith('data:image/')) {
++    return sanitized
++  }
++  // Default to empty string for anything else
++  return ''
++}
++
+ export function getUserProfile () {
+   return async (req: Request, res: Response, next: NextFunction) => {
+     let template: string
+@@ -85,7 +108,8 @@ export function getUserProfile () {
+     try {
+       const pug = (await import('pug')).default
+       const fn = pug.compile(template)
+-      const CSP = `img-src 'self' ${user?.profileImage}; script-src 'self' 'unsafe-eval'`
++      const sanitizedImageUrl = sanitizeImageUrlForCsp(user?.profileImage)
++      const CSP = `img-src 'self' ${sanitizedImageUrl}; script-src 'self' 'unsafe-eval'`
+ 
+       challengeUtils.solveIf(challenges.usernameXssChallenge, () => {
+         return username && user?.profileImage.match(/;[ ]*script-src(.)*'unsafe-inline'/g) !== null && utils.contains(username, '<script>alert(`xss`)</script>')

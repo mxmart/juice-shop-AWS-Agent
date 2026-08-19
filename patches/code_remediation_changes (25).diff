@@ -1,0 +1,260 @@
+diff --git a/frontend/src/app/Services/user.service.spec.ts b/frontend/src/app/Services/user.service.spec.ts
+index 749ea72..471e9a9 100644
+--- a/frontend/src/app/Services/user.service.spec.ts
++++ b/frontend/src/app/Services/user.service.spec.ts
+@@ -93,10 +93,10 @@ describe('UserService', () => {
+         let res: any
+         service.changePassword({ current: 'foo', new: 'bar', repeat: 'bar' }).subscribe((data) => (res = data))
+ 
+-        const req = httpMock.expectOne('http://localhost:3000/rest/user/change-password?current=foo&new=bar&repeat=bar')
++        const req = httpMock.expectOne('http://localhost:3000/rest/user/change-password')
+         req.flush({ user: 'apiResponse' })
+ 
+-        expect(req.request.method).toBe('GET')
++        expect(req.request.method).toBe('POST')
+         expect(res).toBe('apiResponse')
+         httpMock.verify()
+     })
+diff --git a/frontend/src/app/Services/user.service.ts b/frontend/src/app/Services/user.service.ts
+index 5e37383..d977b0d 100644
+--- a/frontend/src/app/Services/user.service.ts
++++ b/frontend/src/app/Services/user.service.ts
+@@ -51,8 +51,11 @@ export class UserService {
+   }
+ 
+   changePassword (passwords: Passwords) {
+-    return this.http.get(this.hostServer + '/rest/user/change-password?current=' + passwords.current + '&new=' +
+-    passwords.new + '&repeat=' + passwords.repeat).pipe(map((response: any) => response.user), catchError((err) => { throw err.error }))
++    return this.http.post(this.hostServer + '/rest/user/change-password', {
++      current: passwords.current,
++      new: passwords.new,
++      repeat: passwords.repeat
++    }).pipe(map((response: any) => response.user), catchError((err) => { throw err.error }))
+   }
+ 
+   resetPassword (params: any) {
+diff --git a/lib/insecurity.ts b/lib/insecurity.ts
+index 4a60a90..da394e7 100644
+--- a/lib/insecurity.ts
++++ b/lib/insecurity.ts
+@@ -38,7 +38,8 @@ interface IAuthenticatedUsers {
+   updateFrom: (req: Request, user: ResponseWithUser) => any
+ }
+ 
+-export const hash = (data: string) => crypto.createHash('md5').update(data).digest('hex')
++const HASH_SALT = 'JuiceShopHashingSalt2024!'
++export const hash = (data: string) => crypto.createHash('sha256').update(data + HASH_SALT).digest('hex')
+ export const hmac = (data: string) => crypto.createHmac('sha256', 'pa4qacea4VK9t9nGv7yZtwmj').update(data).digest('hex')
+ 
+ export const cutOffPoisonNullByte = (str: string) => {
+@@ -195,3 +196,13 @@ export const updateAuthenticatedUsers = () => (req: Request, res: Response, next
+   }
+   next()
+ }
++
++/**
++ * Strips sensitive fields (password, totpSecret) from a user object
++ * to prevent them from being included in JWT payloads or API responses.
++ */
++export const stripSensitiveFields = (user: any) => {
++  if (!user) return user
++  const { password, totpSecret, ...safeUser } = user
++  return safeUser
++}
+diff --git a/routes/changePassword.ts b/routes/changePassword.ts
+index bef4d8e..496663b 100644
+--- a/routes/changePassword.ts
++++ b/routes/changePassword.ts
+@@ -10,11 +10,11 @@ import { UserModel } from '../models/user'
+ import * as security from '../lib/insecurity'
+ 
+ export function changePassword () {
+-  return async ({ query, headers, connection }: Request, res: Response, next: NextFunction) => {
+-    const currentPassword = query.current as string
+-    const newPassword = query.new as string
++  return async ({ body, query, headers, connection }: Request, res: Response, next: NextFunction) => {
++    const currentPassword = (body.current || query.current) as string
++    const newPassword = (body.new || query.new) as string
+     const newPasswordInString = newPassword?.toString()
+-    const repeatPassword = query.repeat
++    const repeatPassword = body.repeat || query.repeat
+ 
+     if (!newPassword || newPassword === 'undefined') {
+       res.status(401).send(res.__('Password cannot be empty.'))
+diff --git a/routes/login.ts b/routes/login.ts
+index fb9fce3..6f23419 100644
+--- a/routes/login.ts
++++ b/routes/login.ts
+@@ -20,9 +20,10 @@ export function login () {
+     verifyPostLoginChallenges(user) // vuln-code-snippet hide-line
+     BasketModel.findOrCreate({ where: { UserId: user.id } })
+       .then(([basket]: [BasketModel, boolean]) => {
+-        const authenticatedUser = { data: user, bid: basket.id } // keep track of original basket
++        const safeUser = security.stripSensitiveFields(user)
++        const authenticatedUser = { data: safeUser, bid: basket.id } // keep track of original basket
+         const token = security.authorize(authenticatedUser)
+-        security.authenticatedUsers.put(token, authenticatedUser)
++        security.authenticatedUsers.put(token, { data: user, bid: basket.id })
+         res.json({ authentication: { token, bid: basket.id, umail: user.email } })
+       }).catch((error: Error) => {
+         next(error)
+diff --git a/server.ts b/server.ts
+index 62e21d1..dc2593a 100644
+--- a/server.ts
++++ b/server.ts
+@@ -187,6 +187,15 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
+   app.use(helmet.frameguard())
+   // app.use(helmet.xssFilter()); // = no protection from persisted XSS via RESTful API
+   app.disable('x-powered-by')
++  /* Enforce HTTPS in production */
++  if (process.env.NODE_ENV === 'production') {
++    app.use((req: Request, res: Response, next: NextFunction) => {
++      if (req.headers['x-forwarded-proto'] !== 'https' && !req.secure) {
++        return res.redirect(301, `https://${req.headers.host as string}${req.url}`)
++      }
++      next()
++    })
++  }
+   app.use(featurePolicy({
+     features: {
+       payment: ["'self'"]
+@@ -594,7 +603,7 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
+ 
+   /* Custom Restful API */
+   app.post('/rest/user/login', login())
+-  app.get('/rest/user/change-password', utils.asyncHandler(changePassword()))
++  app.post('/rest/user/change-password', utils.asyncHandler(changePassword()))
+   app.post('/rest/user/reset-password', utils.asyncHandler(resetPassword()))
+   app.get('/rest/user/security-question', utils.asyncHandler(securityQuestion()))
+   app.get('/rest/user/whoami', utils.asyncHandler(retrieveLoggedInUser()))
+diff --git a/test/api/password.test.ts b/test/api/password.test.ts
+index 6123db4..758900b 100644
+--- a/test/api/password.test.ts
++++ b/test/api/password.test.ts
+@@ -19,7 +19,7 @@ before(async () => {
+ }, { timeout: 60000 })
+ 
+ void describe('/rest/user/change-password', () => {
+-  void it('GET password change for newly created user with recognized token as Authorization header', async () => {
++  void it('POST password change for newly created user with recognized token as Authorization header', async () => {
+     await request(app)
+       .post('/api/Users')
+       .set({ 'content-type': 'application/json' })
+@@ -32,45 +32,53 @@ void describe('/rest/user/change-password', () => {
+     const { token } = await login(app, { email: 'kuni@be.rt', password: 'kunigunde' })
+ 
+     const res = await request(app)
+-      .get('/rest/user/change-password?current=kunigunde&new=foo&repeat=foo')
+-      .set({ Authorization: 'Bearer ' + token })
++      .post('/rest/user/change-password')
++      .set({ Authorization: 'Bearer ' + token, 'content-type': 'application/json' })
++      .send({ current: 'kunigunde', new: 'foo', repeat: 'foo' })
+ 
+     assert.equal(res.status, 200)
+   })
+ 
+-  void it('GET password change with passing wrong current password', async () => {
++  void it('POST password change with passing wrong current password', async () => {
+     const { token } = await login(app, {
+       email: 'bjoern@' + config.get<string>('application.domain'),
+       password: 'monkey summer birthday are all bad passwords but work just fine in a long passphrase'
+     })
+ 
+     const res = await request(app)
+-      .get('/rest/user/change-password?current=definetely_wrong&new=blubb&repeat=blubb')
+-      .set({ Authorization: 'Bearer ' + token })
++      .post('/rest/user/change-password')
++      .set({ Authorization: 'Bearer ' + token, 'content-type': 'application/json' })
++      .send({ current: 'definetely_wrong', new: 'blubb', repeat: 'blubb' })
+ 
+     assert.equal(res.status, 401)
+     assert.ok(res.text.includes('Current password is not correct'))
+   })
+ 
+-  void it('GET password change without passing any passwords', async () => {
++  void it('POST password change without passing any passwords', async () => {
+     const res = await request(app)
+-      .get('/rest/user/change-password')
++      .post('/rest/user/change-password')
++      .set({ 'content-type': 'application/json' })
++      .send({})
+ 
+     assert.equal(res.status, 401)
+     assert.ok(res.text.includes('Password cannot be empty'))
+   })
+ 
+-  void it('GET password change with passing wrong repeated password', async () => {
++  void it('POST password change with passing wrong repeated password', async () => {
+     const res = await request(app)
+-      .get('/rest/user/change-password?new=foo&repeat=bar')
++      .post('/rest/user/change-password')
++      .set({ 'content-type': 'application/json' })
++      .send({ new: 'foo', repeat: 'bar' })
+ 
+     assert.equal(res.status, 401)
+     assert.ok(res.text.includes('New and repeated password do not match'))
+   })
+ 
+-  void it('GET password change without passing an authorization token', async () => {
++  void it('POST password change without passing an authorization token', async () => {
+     const res = await request(app)
+-      .get('/rest/user/change-password?new=foo&repeat=foo')
++      .post('/rest/user/change-password')
++      .set({ 'content-type': 'application/json' })
++      .send({ new: 'foo', repeat: 'foo' })
+ 
+     assert.equal(res.status, 500)
+     assert.ok(res.headers['content-type']?.includes('text/html'))
+@@ -78,10 +86,11 @@ void describe('/rest/user/change-password', () => {
+     assert.ok(res.text.includes('Error: Blocked illegal activity'))
+   })
+ 
+-  void it('GET password change with passing unrecognized authorization token', async () => {
++  void it('POST password change with passing unrecognized authorization token', async () => {
+     const res = await request(app)
+-      .get('/rest/user/change-password?new=foo&repeat=foo')
+-      .set({ Authorization: 'Bearer unknown' })
++      .post('/rest/user/change-password')
++      .set({ Authorization: 'Bearer unknown', 'content-type': 'application/json' })
++      .send({ new: 'foo', repeat: 'foo' })
+ 
+     assert.equal(res.status, 500)
+     assert.ok(res.headers['content-type']?.includes('text/html'))
+@@ -89,15 +98,16 @@ void describe('/rest/user/change-password', () => {
+     assert.ok(res.text.includes('Error: Blocked illegal activity'))
+   })
+ 
+-  void it('GET password change for Bender without current password using GET request', async () => {
++  void it('POST password change for Bender without current password', async () => {
+     const { token } = await login(app, {
+       email: 'bender@' + config.get<string>('application.domain'),
+       password: 'OhG0dPlease1nsertLiquor!'
+     })
+ 
+     const res = await request(app)
+-      .get('/rest/user/change-password?new=slurmCl4ssic&repeat=slurmCl4ssic')
+-      .set({ Authorization: 'Bearer ' + token })
++      .post('/rest/user/change-password')
++      .set({ Authorization: 'Bearer ' + token, 'content-type': 'application/json' })
++      .send({ new: 'slurmCl4ssic', repeat: 'slurmCl4ssic' })
+ 
+     assert.equal(res.status, 200)
+   })
+diff --git a/test/server/insecurity.unit.test.ts b/test/server/insecurity.unit.test.ts
+index f8e5c36..1c5e2bc 100644
+--- a/test/server/insecurity.unit.test.ts
++++ b/test/server/insecurity.unit.test.ts
+@@ -189,10 +189,10 @@ void describe('insecurity', () => {
+   })
+ 
+   void describe('hash', () => {
+-    void it('returns MD5 hash for any input string', () => {
+-      assert.equal(security.hash('admin123'), '0192023a7bbd73250516f069df18b500')
+-      assert.equal(security.hash('password'), '5f4dcc3b5aa765d61d8327deb882cf99')
+-      assert.equal(security.hash(''), 'd41d8cd98f00b204e9800998ecf8427e')
++    void it('returns SHA-256 salted hash for any input string', () => {
++      assert.equal(security.hash('admin123'), 'f45f47ed303ee732d2dc1e90b3351d0863b79862e48faae192cd17808b7b93c1')
++      assert.equal(security.hash('password'), '7a478cfdf21e5928b07f264cf4be84b4784b0b1bd41ea0853af05a8d7ac391b2')
++      assert.equal(security.hash(''), 'ee2c6305110a1f20fca915bf07553176faeffc0bb9639d224e341bca21a10f9c')
+     })
+   })

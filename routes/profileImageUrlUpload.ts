@@ -13,6 +13,22 @@ import { UserModel } from '../models/user'
 import * as utils from '../lib/utils'
 import logger from '../lib/logger'
 
+function isValidImageUrl (url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false
+    }
+    // Reject URLs containing semicolons or single quotes which could be used for CSP injection
+    if (url.includes(';') || url.includes("'")) {
+      return false
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function profileImageUrlUpload () {
   return async (req: Request, res: Response, next: NextFunction) => {
     if (req.body.imageUrl !== undefined) {
@@ -33,7 +49,12 @@ export function profileImageUrlUpload () {
         } catch (error) {
           try {
             const user = await UserModel.findByPk(loggedInUser.data.id)
-            await user?.update({ profileImage: url })
+            if (isValidImageUrl(url)) {
+              await user?.update({ profileImage: url })
+            } else {
+              await user?.update({ profileImage: '/assets/public/images/uploads/default.svg' })
+              logger.warn(`Rejected invalid or potentially malicious profile image URL: ${url}`)
+            }
             logger.warn(`Error retrieving user profile image: ${utils.getErrorMessage(error)}; using image link directly`)
           } catch (error) {
             next(error)

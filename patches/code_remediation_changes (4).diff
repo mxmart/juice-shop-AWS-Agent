@@ -1,0 +1,15 @@
+diff --git a/routes/login.ts b/routes/login.ts
+index fb9fce3..a983c2d 100644
+--- a/routes/login.ts
++++ b/routes/login.ts
+@@ -21,7 +21,9 @@ export function login () {
+     BasketModel.findOrCreate({ where: { UserId: user.id } })
+       .then(([basket]: [BasketModel, boolean]) => {
+         const authenticatedUser = { data: user, bid: basket.id } // keep track of original basket
+-        const token = security.authorize(authenticatedUser)
++        const { password, totpSecret, ...sanitizedUserData } = user as any
++        const tokenPayload = { data: sanitizedUserData, bid: basket.id }
++        const token = security.authorize(tokenPayload)
+         security.authenticatedUsers.put(token, authenticatedUser)
+         res.json({ authentication: { token, bid: basket.id, umail: user.email } })
+       }).catch((error: Error) => {

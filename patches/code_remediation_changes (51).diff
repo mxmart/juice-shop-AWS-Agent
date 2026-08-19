@@ -1,0 +1,29 @@
+diff --git a/routes/trackOrder.ts b/routes/trackOrder.ts
+index 3aabea9..a7233fc 100644
+--- a/routes/trackOrder.ts
++++ b/routes/trackOrder.ts
+@@ -9,6 +9,15 @@ import { type Request, type Response } from 'express'
+ import * as db from '../data/mongodb'
+ import { challenges } from '../data/datacache'
+ 
++function sanitizeHtmlEntities (str: string): string {
++  return str
++    .replace(/&/g, '&amp;')
++    .replace(/</g, '&lt;')
++    .replace(/>/g, '&gt;')
++    .replace(/"/g, '&quot;')
++    .replace(/'/g, '&#039;')
++}
++
+ export function trackOrder () {
+   return (req: Request, res: Response) => {
+     // Truncate id to avoid unintentional RCE
+@@ -19,7 +28,7 @@ export function trackOrder () {
+       const result = utils.queryResultToJson(order)
+       challengeUtils.solveIf(challenges.noSqlOrdersChallenge, () => { return result.data.length > 1 })
+       if (result.data[0] === undefined) {
+-        result.data[0] = { orderId: id }
++        result.data[0] = { orderId: sanitizeHtmlEntities(id) }
+       }
+       res.json(result)
+     }, () => {

@@ -1,0 +1,17 @@
+diff --git a/routes/saveLoginIp.ts b/routes/saveLoginIp.ts
+index 5aefd41..4c070db 100644
+--- a/routes/saveLoginIp.ts
++++ b/routes/saveLoginIp.ts
+@@ -21,10 +21,9 @@ export function saveLoginIp () {
+       }
+       if (utils.isChallengeEnabled(challenges.httpHeaderXssChallenge)) {
+         challengeUtils.solveIf(challenges.httpHeaderXssChallenge, () => { return lastLoginIp === '<iframe src="javascript:alert(`xss`)">' })
+-      } else {
+-        lastLoginIp = security.sanitizeSecure(lastLoginIp ?? '')
+       }
+-      if (lastLoginIp === undefined) {
++      lastLoginIp = security.sanitizeSecure(lastLoginIp ?? '')
++      if (lastLoginIp === undefined || lastLoginIp === '') {
+         lastLoginIp = utils.toSimpleIpAddress(req.socket.remoteAddress ?? '')
+       }
+       try {

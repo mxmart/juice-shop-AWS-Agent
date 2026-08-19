@@ -71,3 +71,7 @@ config/*.yml
 # Misc
 .playwright-mcp/
 cypress/screenshots/
+
+# Cryptographic keys (private)
+encryptionkeys/jwt.key
+.env

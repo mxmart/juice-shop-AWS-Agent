@@ -153,8 +153,10 @@ describe('/#/contact', () => {
 
         async function sendPostRequest (captcha: {
           captchaId: number
-          answer: string
+          captcha: string
         }) {
+          // eslint-disable-next-line no-eval
+          const answer = eval(captcha.captcha).toString()
           const response = await fetch(
             `${Cypress.config('baseUrl')}/api/Feedbacks`,
             {
@@ -165,7 +167,7 @@ describe('/#/contact', () => {
               },
               body: JSON.stringify({
                 captchaId: captcha.captchaId,
-                captcha: `${captcha.answer}`,
+                captcha: `${answer}`,
                 comment: 'Comment',
                 rating: 0
               })
@@ -196,13 +198,15 @@ describe('/#/contact', () => {
           if (response.status === 200) {
             const responseJson = await response.json()
 
-            await sendPostRequest(responseJson)
+            await sendPostRequest(responseJson, i)
           }
 
           async function sendPostRequest (captcha: {
             captchaId: number
-            answer: string
-          }) {
+            captcha: string
+          }, index: number) {
+            // eslint-disable-next-line no-eval
+            const answer = eval(captcha.captcha).toString()
             await fetch(`${Cypress.config('baseUrl')}/api/Feedbacks`, {
               method: 'POST',
               cache: 'no-cache',
@@ -211,8 +215,8 @@ describe('/#/contact', () => {
               },
               body: JSON.stringify({
                 captchaId: captcha.captchaId,
-                captcha: `${captcha.answer}`,
-                comment: `Spam #${i}`,
+                captcha: `${answer}`,
+                comment: `Spam #${index}`,
                 rating: 3
               })
             })

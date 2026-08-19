@@ -1,0 +1,139 @@
+diff --git a/.env.example b/.env.example
+new file mode 100644
+index 0000000..653c77b
+--- /dev/null
++++ b/.env.example
+@@ -0,0 +1,19 @@
++# Required environment variables for OWASP Juice Shop
++# Copy this file to .env and fill in the values before running the application.
++
++# RSA private key for JWT signing (PEM format, with newlines replaced by \n)
++# Alternatively, place the key file at encryptionkeys/jwt.key
++# Generate with: openssl genrsa 1024 > encryptionkeys/jwt.key
++JWT_RSA_PRIVATE_KEY=
++
++# HMAC secret for hashing security answers (use a long random string)
++# Generate with: openssl rand -hex 32
++HMAC_SECRET=
++
++# Pepper value appended to passwords before hashing (use a long random string)
++# Generate with: openssl rand -hex 32
++PASSWORD_PEPPER=
++
++# Secret used for signing cookies (use a long random string)
++# Generate with: openssl rand -hex 32
++COOKIE_SECRET=
+diff --git a/.gitignore b/.gitignore
+index 78b1182..b0f02b4 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -71,3 +71,9 @@ config/*.yml
+ # Misc
+ .playwright-mcp/
+ cypress/screenshots/
++
++# Environment files with secrets
++.env
++.env.local
++.env.production
++encryptionkeys/jwt.key
+diff --git a/lib/insecurity.ts b/lib/insecurity.ts
+index 4a60a90..4e6ff2c 100644
+--- a/lib/insecurity.ts
++++ b/lib/insecurity.ts
+@@ -18,7 +18,18 @@ import * as utils from './utils'
+ import * as z85 from 'z85'
+ 
+ export const publicKey = fs ? fs.readFileSync('encryptionkeys/jwt.pub', 'utf8') : 'placeholder-public-key'
+-const privateKey = '-----BEGIN RSA PRIVATE KEY-----\r\nMIICXAIBAAKBgQDNwqLEe9wgTXCbC7+RPdDbBbeqjdbs4kOPOIGzqLpXvJXlxxW8iMz0EaM4BKUqYsIa+ndv3NAn2RxCd5ubVdJJcX43zO6Ko0TFEZx/65gY3BE0O6syCEmUP4qbSd6exou/F+WTISzbQ5FBVPVmhnYhG/kpwt/cIxK5iUn5hm+4tQIDAQABAoGBAI+8xiPoOrA+KMnG/T4jJsG6TsHQcDHvJi7o1IKC/hnIXha0atTX5AUkRRce95qSfvKFweXdJXSQ0JMGJyfuXgU6dI0TcseFRfewXAa/ssxAC+iUVR6KUMh1PE2wXLitfeI6JLvVtrBYswm2I7CtY0q8n5AGimHWVXJPLfGV7m0BAkEA+fqFt2LXbLtyg6wZyxMA/cnmt5Nt3U2dAu77MzFJvibANUNHE4HPLZxjGNXN+a6m0K6TD4kDdh5HfUYLWWRBYQJBANK3carmulBwqzcDBjsJ0YrIONBpCAsXxk8idXb8jL9aNIg15Wumm2enqqObahDHB5jnGOLmbasizvSVqypfM9UCQCQl8xIqy+YgURXzXCN+kwUgHinrutZms87Jyi+D8Br8NY0+Nlf+zHvXAomD2W5CsEK7C+8SLBr3k/TsnRWHJuECQHFE9RA2OP8WoaLPuGCyFXaxzICThSRZYluVnWkZtxsBhW2W8z1b8PvWUE7kMy7TnkzeJS2LSnaNHoyxi7IaPQUCQCwWU4U+v4lD7uYBw00Ga/xt+7+UqFPlPVdz1yyr4q24Zxaw0LgmuEvgU5dycq8N7JxjTubX0MIRR+G9fmDBBl8=\r\n-----END RSA PRIVATE KEY-----'
++
++function loadPrivateKey (): string {
++  if (process.env.JWT_RSA_PRIVATE_KEY) {
++    return process.env.JWT_RSA_PRIVATE_KEY
++  }
++  if (fs.existsSync('encryptionkeys/jwt.key')) {
++    return fs.readFileSync('encryptionkeys/jwt.key', 'utf8')
++  }
++  throw new Error('JWT_RSA_PRIVATE_KEY environment variable or encryptionkeys/jwt.key file must be provided')
++}
++
++const privateKey = loadPrivateKey()
+ 
+ interface ResponseWithUser {
+   status?: string
+@@ -38,8 +49,11 @@ interface IAuthenticatedUsers {
+   updateFrom: (req: Request, user: ResponseWithUser) => any
+ }
+ 
+-export const hash = (data: string) => crypto.createHash('md5').update(data).digest('hex')
+-export const hmac = (data: string) => crypto.createHmac('sha256', 'pa4qacea4VK9t9nGv7yZtwmj').update(data).digest('hex')
++const HMAC_SECRET = process.env.HMAC_SECRET || (() => { throw new Error('HMAC_SECRET environment variable must be set') })()
++const PASSWORD_PEPPER = process.env.PASSWORD_PEPPER || ''
++
++export const hash = (data: string) => crypto.createHash('sha256').update(data + PASSWORD_PEPPER).digest('hex')
++export const hmac = (data: string) => crypto.createHmac('sha256', HMAC_SECRET).update(data).digest('hex')
+ 
+ export const cutOffPoisonNullByte = (str: string) => {
+   const nullByte = '%00'
+diff --git a/server.ts b/server.ts
+index 62e21d1..a713fcc 100644
+--- a/server.ts
++++ b/server.ts
+@@ -286,7 +286,7 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
+   app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerDocument))
+ 
+   app.use(express.static(path.resolve('frontend/dist/frontend')))
+-  app.use(cookieParser('kekse'))
++  app.use(cookieParser(process.env.COOKIE_SECRET || (() => { throw new Error('COOKIE_SECRET environment variable must be set') })()))
+   // vuln-code-snippet end directoryListingChallenge accessLogDisclosureChallenge
+ 
+   /* Serve vendor dependencies locally instead of from CDN */
+diff --git a/test/server/insecurity.unit.test.ts b/test/server/insecurity.unit.test.ts
+index f8e5c36..aa30c3b 100644
+--- a/test/server/insecurity.unit.test.ts
++++ b/test/server/insecurity.unit.test.ts
+@@ -189,18 +189,36 @@ void describe('insecurity', () => {
+   })
+ 
+   void describe('hash', () => {
+-    void it('returns MD5 hash for any input string', () => {
+-      assert.equal(security.hash('admin123'), '0192023a7bbd73250516f069df18b500')
+-      assert.equal(security.hash('password'), '5f4dcc3b5aa765d61d8327deb882cf99')
+-      assert.equal(security.hash(''), 'd41d8cd98f00b204e9800998ecf8427e')
++    void it('returns SHA-256 hash for any input string', () => {
++      assert.equal(security.hash('admin123').length, 64)
++      assert.equal(security.hash('password').length, 64)
++      assert.equal(security.hash(''), security.hash(''))
++    })
++
++    void it('produces different hashes for different inputs', () => {
++      assert.notEqual(security.hash('admin123'), security.hash('password'))
++      assert.notEqual(security.hash('admin123'), security.hash(''))
++    })
++
++    void it('produces consistent hashes for the same input', () => {
++      assert.equal(security.hash('test'), security.hash('test'))
+     })
+   })
+ 
+   void describe('hmac', () => {
+-    void it('returns SHA-256 HMAC with "pa4qacea4VK9t9nGv7yZtwmj" as salt any input string', () => {
+-      assert.equal(security.hmac('admin123'), '6be13e2feeada221f29134db71c0ab0be0e27eccfc0fb436ba4096ba73aafb20')
+-      assert.equal(security.hmac('password'), 'da28fc4354f4a458508a461fbae364720c4249c27f10fccf68317fc4bf6531ed')
+-      assert.equal(security.hmac(''), 'f052179ec5894a2e79befa8060cfcb517f1e14f7f6222af854377b6481ae953e')
++    void it('returns SHA-256 HMAC for any input string', () => {
++      assert.equal(security.hmac('admin123').length, 64)
++      assert.equal(security.hmac('password').length, 64)
++      assert.equal(security.hmac('').length, 64)
++    })
++
++    void it('produces different HMACs for different inputs', () => {
++      assert.notEqual(security.hmac('admin123'), security.hmac('password'))
++      assert.notEqual(security.hmac('admin123'), security.hmac(''))
++    })
++
++    void it('produces consistent HMACs for the same input', () => {
++      assert.equal(security.hmac('test'), security.hmac('test'))
+     })
+   })
+ })
